@@ -39,6 +39,8 @@ public sealed record SystemSample
     public double PageWritesPerSec { get; init; }
     /// <summary>Mittlere Lesezeit der Datenträger in Sekunden, NaN wenn unbekannt.</summary>
     public double DiskSecPerRead { get; init; } = double.NaN;
+    /// <summary>Gemeinsam genutzter GPU-Speicher (liegt im normalen RAM), alle Grafikkarten zusammen.</summary>
+    public ulong GpuShared { get; init; }
 
     public ulong InUse => Total > Available ? Total - Available : 0;
     public ulong HardwareReserved => Installed > Total ? Installed - Total : 0;
@@ -71,6 +73,7 @@ public sealed record ProcessSample
     public ulong PeakWorkingSet { get; init; }
     /// <summary>Hard Faults seit Prozessstart (Seiten von der Platte nachgeladen).</summary>
     public uint HardFaultCount { get; init; }
+    public uint HandleCount { get; init; }
 
     /// <summary>Privat zugesagter Speicher, der gerade nicht im RAM liegt (ausgelagert, komprimiert oder nie benutzt).</summary>
     public ulong NotResident => PrivateBytes > PrivateWorkingSet ? PrivateBytes - PrivateWorkingSet : 0;

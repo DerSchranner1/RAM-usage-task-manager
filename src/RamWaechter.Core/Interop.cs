@@ -80,6 +80,7 @@ public static class ProcessInfoParser
                 PrivateBytes = (ulong)spi.PrivatePageCount,
                 PeakWorkingSet = (ulong)spi.PeakWorkingSetSize,
                 HardFaultCount = spi.HardFaultCount,
+                HandleCount = spi.HandleCount,
             });
 
             if (spi.NextEntryOffset == 0) break;

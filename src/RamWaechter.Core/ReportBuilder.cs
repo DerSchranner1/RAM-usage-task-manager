@@ -13,7 +13,8 @@ public static class ReportBuilder
         IReadOnlyList<AppGroup> groups,
         MemoryHardware? hw,
         UpgradeAdvice? upgrade,
-        PagefileInfo pf)
+        PagefileInfo pf,
+        CauseReport? causes = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"RamWächter-Bericht vom {s.Time.ToString("dd.MM.yyyy HH:mm", Fmt.De)}");
@@ -23,6 +24,12 @@ public static class ReportBuilder
         sb.AppendLine("Bremst der RAM?  " + ram.Headline);
         foreach (var r in ram.Reasons) sb.AppendLine("  - " + r);
         sb.AppendLine();
+
+        if (causes is not null && causes.Causes.Count > 0)
+        {
+            sb.Append(causes.ToText());
+            sb.AppendLine();
+        }
 
         sb.AppendLine("Aufteilung des RAM");
         foreach (var b in breakdown.Where(b => b.Bytes > 0))

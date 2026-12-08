@@ -36,6 +36,7 @@ internal sealed partial class MainForm
         ("Nicht im RAM", 100, HorizontalAlignment.Right),
         ("Hard Faults/s", 95, HorizontalAlignment.Right),
         ("Trend MB/min", 95, HorizontalAlignment.Right),
+        ("Limit / Einstellung", 160, HorizontalAlignment.Left),
         ("Hinweis", 320, HorizontalAlignment.Left),
     };
 
@@ -64,7 +65,7 @@ internal sealed partial class MainForm
             ForeColor = Theme.Muted,
             UseMnemonic = false,
             Text = "Gelb = reserviert RAM absichtlich (lässt sich begrenzen) · Lila = virtuelle Maschine · Rot = wächst stetig (möglicher Leak). Zeile anklicken für Erklärung und Tipps.\n" +
-                   "RAM = privater Arbeitsspeicher aller Prozesse der App + RAM, den der Task-Manager nicht zeigt (VM-Gast, gesperrte SQL-Seiten).\n" +
+                   "RAM = privater Arbeitsspeicher aller Prozesse der App + RAM, den der Task-Manager nicht zeigt (VM-Gast, gesperrte SQL-Seiten). Limit = gelesene Einstellung (SQL Server, WSL, Docker, Rider …).\n" +
                    "Zugesagt = reservierter privater Speicher · Nicht im RAM = davon ausgelagert, komprimiert oder nie benutzt.",
         };
 
@@ -91,7 +92,7 @@ internal sealed partial class MainForm
     private static string Hint(AppGroup g)
     {
         if (g.LeakSuspect) return "⚠ wächst stetig, möglicher Leak";
-        if (g.Notes.Any(n => n.Contains("kein Limit"))) return "⚠ SQL Server ohne Speicherlimit";
+        if (g.MissingLimit) return "⚠ kein Speicherlimit gesetzt";
         if (g.HiddenBytes > 0) return g.HiddenLabel ?? "";
         return g.Kind switch
         {
@@ -113,6 +114,7 @@ internal sealed partial class MainForm
         Fmt.Bytes(g.NotResident),
         g.HardFaultsPerSec >= 0.5 ? Fmt.Num(g.HardFaultsPerSec) : "",
         Math.Abs(g.GrowthMbPerMin) >= 1 ? Fmt.Num(g.GrowthMbPerMin, "+0;−0") : "",
+        g.LimitLabel ?? "",
         Hint(g),
     };
 
@@ -199,6 +201,7 @@ internal sealed partial class MainForm
                 6 => a.NotResident.CompareTo(b.NotResident),
                 7 => a.HardFaultsPerSec.CompareTo(b.HardFaultsPerSec),
                 8 => a.GrowthMbPerMin.CompareTo(b.GrowthMbPerMin),
+                9 => string.Compare(a.LimitLabel, b.LimitLabel, StringComparison.CurrentCultureIgnoreCase),
                 _ => string.Compare(Hint(a), Hint(b), StringComparison.CurrentCultureIgnoreCase),
             };
             if (c == 0) c = a.TotalRam.CompareTo(b.TotalRam);
@@ -258,6 +261,12 @@ internal sealed partial class MainForm
         line += $"  ·  Zugesagt: {Fmt.Bytes(g.PrivateBytes)}  ·  Nicht im RAM: {Fmt.Bytes(g.NotResident)}  ·  {g.Processes.Count} Prozess(e)";
         if (g.Known is { KindLabel.Length: > 0 } k) line += $"  ·  {k.KindLabel}";
         p.Add((line + "\n", Theme.Base, Theme.Muted));
+
+        if (g.Settings.Count > 0)
+        {
+            p.Add(("\nEingestellt\n", Theme.Bold, Theme.Accent));
+            foreach (var n in g.Settings) T("• " + n);
+        }
 
         if (g.Notes.Count > 0)
         {

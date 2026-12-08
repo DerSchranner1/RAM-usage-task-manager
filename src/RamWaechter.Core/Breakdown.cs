@@ -74,8 +74,8 @@ public static class Breakdown
         ulong other = s.InUse > known ? s.InUse - known : 0;
 
         var items = inUseParts.Select(p => new BreakdownItem(p.Item1, p.Item2, p.Item3, p.Item4)).ToList();
-        items.Add(new BreakdownItem(Segment.Sonstiges, "Geteilt & Sonstiges", other,
-            "Gemeinsam genutzte DLLs und Dateien, Seitentabellen, von Treibern gesperrter Speicher. Diesen Rest ordnet Windows keinem einzelnen Prozess zu."));
+        items.Add(new BreakdownItem(Segment.Sonstiges, "Nicht zugeordnet", other,
+            "RAM, den Windows keinem Prozess zuordnet: gemeinsam genutzte DLLs und Dateien, Seitentabellen, von Treibern gesperrter Speicher, Gast-RAM klassischer Hyper-V-VMs. Was davon wie viel ist, steht unter „Woher kommt die Auslastung?“."));
         items.Add(new BreakdownItem(Segment.Standby, "Standby (Cache)", s.Standby,
             "Cache mit zuletzt genutzten Daten. Er zählt als verfügbar, Windows gibt ihn sofort her. Viel Standby ist gut, nicht schlecht."));
         items.Add(new BreakdownItem(Segment.Frei, "Frei", s.FreeZero,

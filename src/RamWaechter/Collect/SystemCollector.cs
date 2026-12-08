@@ -31,10 +31,20 @@ internal sealed class SystemCollector : IDisposable
         _pdh.Add("pageWrites", @"\Memory\Page Writes/sec");
         _pdh.Add("diskRead", @"\PhysicalDisk(_Total)\Avg. Disk sec/Read");
         _pdh.Add("vid", @"\Hyper-V VM Vid Partition(*)\Physical Pages Allocated");
+        _pdh.Add("gpuShared", @"\GPU Adapter Memory(*)\Shared Usage");
         ProbeSql();
         _pdh.Collect();
 
         _installed = NativeMethods.GetPhysicallyInstalledSystemMemory(out ulong kb) ? kb * 1024 : 0;
+    }
+
+    /// <summary>Installierte SQL-Server-Instanzen laut Registry.</summary>
+    public IReadOnlyList<string> SqlInstances
+    {
+        get
+        {
+            lock (_sqlInstances) return _sqlInstances.Select(s => s.Instance).ToList();
+        }
     }
 
     public Snapshot Collect(PagefileInfo pagefile)
@@ -87,6 +97,7 @@ internal sealed class SystemCollector : IDisposable
             PagesOutputPerSec = R("pagesOutput"),
             PageWritesPerSec = R("pageWrites"),
             DiskSecPerRead = _pdh.Get("diskRead") ?? double.NaN,
+            GpuShared = (ulong)_pdh.GetArray("gpuShared").Where(v => v.Instance != "_Total").Sum(v => Math.Max(0, v.Value)),
         };
 
         var vms = _pdh.GetArray("vid").Select(v => new VmSample(v.Instance, (ulong)(v.Value * 4096))).ToList();
@@ -117,7 +128,7 @@ internal sealed class SystemCollector : IDisposable
             {
                 if (_sqlInstances.Any(s => s.Instance == name)) continue;
                 string prefix = name.Equals("MSSQLSERVER", StringComparison.OrdinalIgnoreCase) ? "SQLServer" : "MSSQL$" + name;
-                _sqlInstances.Add((name, prefix));
+                lock (_sqlInstances) _sqlInstances.Add((name, prefix));
                 _pdh.Add("sqlTotal:" + name, $@"\{prefix}:Memory Manager\Total Server Memory (KB)");
                 _pdh.Add("sqlTarget:" + name, $@"\{prefix}:Memory Manager\Target Server Memory (KB)");
                 _pdh.Add("sqlPle:" + name, $@"\{prefix}:Buffer Manager\Page life expectancy");

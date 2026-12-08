@@ -24,6 +24,7 @@ public sealed class History
             {
                 Measured += dt;
                 if (IsPressure(s)) PressureTime += dt;
+                if (s.CommitFraction > 0.90) CommitRiskTime += dt;
             }
         }
         Start ??= s.Time;
@@ -39,11 +40,15 @@ public sealed class History
     public double PressureFraction => Measured.TotalSeconds <= 0 ? 0 : PressureTime.TotalSeconds / Measured.TotalSeconds;
 
     /// <summary>
-    /// RAM-Mangel, der bremst: wenig verfügbar und gleichzeitig viel von der Platte nachgeladen,
-    /// oder die Zusagegrenze fast erreicht.
+    /// RAM-Mangel, der bremst: wenig verfügbar und gleichzeitig viel von der Platte nachgeladen.
+    /// Eine hohe Zusage (Commit) allein bremst nicht und zählt hier deshalb nicht.
     /// </summary>
     public static bool IsPressure(SystemSample s) =>
-        (s.AvailableFraction < 0.10 && s.PagesInputPerSec > 100) || s.CommitFraction > 0.90;
+        s.AvailableFraction < 0.10 && s.PagesInputPerSec > 100;
+
+    /// <summary>Zeit, in der die Zusagegrenze zu über 90 % ausgeschöpft war (Absturzrisiko, aber kein Bremsen).</summary>
+    public TimeSpan CommitRiskTime { get; private set; }
+    public double CommitRiskFraction => Measured.TotalSeconds <= 0 ? 0 : CommitRiskTime.TotalSeconds / Measured.TotalSeconds;
 
     public double Average(TimeSpan window, Func<SystemSample, double> selector)
     {

@@ -19,8 +19,9 @@ internal sealed partial class MainForm
     private void CheckSelfTest()
     {
         if (SelfTestDir is null || _selfTestDone) return;
-        bool timeout = DateTime.Now - _started > TimeSpan.FromSeconds(90);
-        if (!timeout && (_history.Samples.Count < SelfTestSamples || _hardware is null)) return;
+        bool timeout = DateTime.Now - _started > TimeSpan.FromSeconds(120);
+        bool insightsReady = _insightCollector?.FirstRoundDone ?? false;
+        if (!timeout && (_history.Samples.Count < SelfTestSamples || _hardware is null || !insightsReady)) return;
         _selfTestDone = true;
         BeginInvoke(RunSelfTest);
     }
@@ -40,10 +41,15 @@ internal sealed partial class MainForm
                 if (_groups.All(g => g.PrivateWs == 0)) problems.Add("Privater Arbeitssatz überall 0.");
             }
             if (_hardware is null || _hardware.Modules.Count == 0) problems.Add("Hinweis: keine RAM-Riegel per WMI (auf VMs normal).");
+            if (!(_insightCollector?.FirstRoundDone ?? false)) problems.Add("Hinweis: Zusatzabfragen nach 120 s noch nicht fertig.");
+            if (_insights.PoolTags.Count == 0) problems.Add($"Hinweis: keine Pool-Tags ({_insights.PoolError ?? "?"}).");
+            if (_isAdmin && _insights.Pages is null) problems.Add($"Hinweis: Seiten-Analyse fehlt ({_insights.PagesError ?? "?"}).");
+            if (_insights.Services.Count == 0) problems.Add("Hinweis: keine Dienste per WMI.");
+            if (_causes.Causes.Count == 0) problems.Add("Keine Ursachen ermittelt.");
 
             var shots = new (TabPage Tab, string Name)[]
             {
-                (_overviewTab, "1-uebersicht"), (_appsTab, "2-apps"), (_pagingTab, "3-auslagerung"), (_hardwareTab, "4-hardware"),
+                (_overviewTab, "1-uebersicht"), (_appsTab, "2-apps"), (_systemTab, "3-treiber-vms"), (_pagingTab, "4-auslagerung"), (_hardwareTab, "5-hardware"),
             };
             foreach (var (tab, name) in shots)
             {
@@ -61,6 +67,7 @@ internal sealed partial class MainForm
             }
 
             File.WriteAllText(Path.Combine(dir, "bericht.txt"), BuildReport() ?? "(kein Bericht)", Encoding.UTF8);
+            File.WriteAllText(Path.Combine(dir, "ursachen.txt"), _causes.ToText() + "\n\nAdmin:\n" + string.Join("\n", _causes.AdminBenefits), Encoding.UTF8);
             File.WriteAllText(Path.Combine(dir, "diagnose.txt"), Diagnose(problems), Encoding.UTF8);
             ExitCode = problems.Any(p => !p.StartsWith("Hinweis")) ? 1 : 0;
         }
@@ -78,6 +85,8 @@ internal sealed partial class MainForm
         sb.AppendLine($"Selbsttest {DateTime.Now:yyyy-MM-dd HH:mm:ss}, DPI {DeviceDpi}, Admin: {_isAdmin}");
         sb.AppendLine($"Messungen: {_history.Samples.Count}, Prozesse: {_groups.Sum(g => g.Processes.Count)}, App-Gruppen: {_groups.Count}");
         sb.AppendLine(_collector?.Diagnose() ?? "kein Collector");
+        sb.Append(_insightCollector?.Diagnose() ?? "kein InsightCollector\n");
+        if (_sys is { } gs) sb.AppendLine($"GPU geteilt: {Fmt.Bytes(gs.GpuShared)}");
         if (_hardware is { } hw)
             sb.AppendLine($"WMI: {hw.Modules.Count} Riegel, {hw.SlotCount} Slots, max {Fmt.Bytes(hw.MaxCapacity)}, System „{hw.SystemName}“, Board „{hw.Board}“, Laptop {hw.IsLaptop}");
         sb.AppendLine($"Auslagerungsdatei: {_pagefile.Files.Count} Datei(en), {Fmt.Bytes(_pagefile.Used)} von {Fmt.Bytes(_pagefile.Allocated)}, automatisch {_pagefile.AutomaticManaged}");

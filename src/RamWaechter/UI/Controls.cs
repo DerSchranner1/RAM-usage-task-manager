@@ -456,59 +456,209 @@ internal sealed class LineChart : CardControl
     }
 }
 
-/// <summary>Kurze Rangliste der größten Verbraucher mit Balken.</summary>
-internal sealed class TopList : CardControl
+/// <summary>
+/// „Woher kommt die Auslastung?“: Kurzurteil, was zuerst zu prüfen ist, und jede Ursache mit
+/// Bewertung, Messwerten und konkreten Schritten.
+/// </summary>
+internal sealed class CauseList : CardControl
 {
-    private IReadOnlyList<AppGroup> _groups = Array.Empty<AppGroup>();
-    private readonly List<(Rectangle Rect, AppGroup Group)> _hits = new();
-    private const int Count = 8;
-    private int Row => D(30);
-    public event Action<AppGroup>? GroupClicked;
+    private CauseReport _report = CauseReport.Empty;
+    private readonly List<(Rectangle Rect, Cause Cause)> _hits = new();
+    public event Action<Cause>? CauseClicked;
 
-    public TopList() => Cursor = Cursors.Hand;
+    private static readonly Color CodeColor = Color.FromArgb(17, 94, 89);
+    private static readonly Color NormalBar = Color.FromArgb(147, 197, 253);
+    private static readonly Color ConsequenceBar = Color.FromArgb(203, 213, 225);
 
-    public void Set(IReadOnlyList<AppGroup> groups)
+    public CauseList()
     {
-        _groups = groups.Take(Count).ToList();
-        Invalidate();
+        Cursor = Cursors.Hand;
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Text kopieren", null, (_, _) =>
+        {
+            try { Clipboard.SetText(_report.ToText()); }
+            catch (Exception) { }
+        });
+        ContextMenuStrip = menu;
     }
 
-    public override int HeightFor(int width) => Pad + D(24) + Count * Row + Pad - D(6);
+    public CauseReport Report => _report;
+
+    public void Set(CauseReport report)
+    {
+        _report = report;
+        Relayout();
+    }
+
+    public override int HeightFor(int width) => Render(null, width);
 
     protected override void PaintContent(Graphics g)
     {
         _hits.Clear();
-        int w = Width - 2 * Pad;
-        TextRenderer.DrawText(g, "Größte Verbraucher", Theme.Bold, new Point(Pad, Pad), Theme.Text, TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(g, "Klick: Details und Tipps", Theme.Small, new Rectangle(Pad, Pad, w, D(18)), Theme.Muted, TextFormatFlags.Right | TextFormatFlags.NoPrefix);
-        ulong max = _groups.Count > 0 ? Math.Max(1, _groups.Max(x => x.TotalRam)) : 1;
-        int y = Pad + D(24);
-        int nameW = Math.Min(D(330), w / 3), valueW = D(90), badgeW = D(190);
-        foreach (var grp in _groups)
+        Render(g, Width);
+    }
+
+    /// <summary>Misst (g == null) oder zeichnet. Beides nutzt dieselbe Rechnung, damit die Höhe stimmt.</summary>
+    private int Render(Graphics? g, int width)
+    {
+        int pad = Pad, w = width - 2 * pad, y = pad;
+
+        int T(string text, Font font, Color color, int x, int tw)
         {
-            var rowRect = new Rectangle(Pad, y, w, Row - D(4));
-            using (var b = new SolidBrush(Theme.KindRowColor(grp.Kind, grp.LeakSuspect))) g.FillRectangle(b, rowRect);
-            TextRenderer.DrawText(g, grp.Name, Theme.Base, new Rectangle(Pad + D(6), y + D(4), nameW - D(6), D(20)), Theme.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            string badge = grp.LeakSuspect ? "⚠ wächst stetig" : grp.Known?.KindLabel ?? "";
-            if (grp.Notes.Any(n => n.Contains("kein Limit"))) badge = "⚠ kein Limit gesetzt";
-            TextRenderer.DrawText(g, badge, Theme.Small, new Rectangle(Pad + nameW, y + D(5), badgeW, D(18)), Theme.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            int barX = Pad + nameW + badgeW, barW = Math.Max(10, w - nameW - badgeW - valueW - D(8));
-            int privW = (int)((double)grp.PrivateWs / max * barW), hidW = (int)((double)grp.HiddenBytes / max * barW);
-            using (var b = new SolidBrush(Theme.SegmentColor(Segment.Programme))) g.FillRectangle(b, barX, y + D(8), Math.Max(1, privW), D(10));
-            if (hidW > 0)
-                using (var b = new SolidBrush(Theme.SegmentColor(grp.Key == AppCatalog.SqlServerKey ? Segment.SqlGesperrt : Segment.VirtuelleMaschinen)))
-                    g.FillRectangle(b, barX + privW, y + D(8), hidW, D(10));
-            TextRenderer.DrawText(g, Fmt.Bytes(grp.TotalRam), Theme.Bold, new Rectangle(Pad + w - valueW, y + D(4), valueW - D(6), D(20)), Theme.Text, TextFormatFlags.Right | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-            _hits.Add((rowRect, grp));
-            y += Row;
+            int h = g is null ? Measure(text, font, tw) : Draw(g, text, font, color, x, y, tw);
+            y += h;
+            return h;
         }
+
+        if (g is not null)
+            TextRenderer.DrawText(g, "Klick: Details · Rechtsklick: Text kopieren", Theme.Small, new Rectangle(pad, y + D(2), w, D(18)), Theme.Muted, TextFormatFlags.Right | TextFormatFlags.NoPrefix);
+        T("Woher kommt die Auslastung?", Theme.Bold, Theme.Text, pad, w - D(260));
+        y += D(6);
+        T(_report.Headline, Theme.Value, Theme.LevelColor(_report.Level), pad, w);
+        y += D(8);
+
+        if (_report.Checks.Count > 0)
+        {
+            T("Zuerst prüfen:", Theme.Bold, Theme.Text, pad, w);
+            y += D(2);
+            for (int i = 0; i < _report.Checks.Count; i++)
+            {
+                T($"{i + 1}.  {_report.Checks[i]}", Theme.Base, Theme.Text, pad + D(8), w - D(8));
+                y += D(2);
+            }
+            y += D(8);
+        }
+
+        ulong max = Math.Max(1, _report.Causes.Count == 0 ? 1 : _report.Causes.Max(c => c.Bytes));
+        bool consequenceHeader = false;
+        foreach (var c in _report.Causes)
+        {
+            if (c.IsConsequence && !consequenceHeader)
+            {
+                consequenceHeader = true;
+                y += D(4);
+                T("Folgen, keine eigenen Ursachen", Theme.Small, Theme.Muted, pad, w);
+                y += D(4);
+            }
+
+            int top = y;
+            bool flagged = c.Level >= Level.Hinweis;
+            Color levelColor = Theme.LevelColor(c.Level);
+            int stripe = D(4), x = pad + stripe + D(10), iw = w - stripe - D(20), valueW = D(100);
+            y += D(8);
+
+            // Titel und Größe
+            int titleTop = y;
+            int th = g is null ? Measure(c.Title, Theme.Bold, iw - valueW) : Draw(g, c.Title, Theme.Bold, Theme.Text, x, y, iw - valueW);
+            if (g is not null)
+                TextRenderer.DrawText(g, Fmt.Bytes(c.Bytes), Theme.Bold, new Rectangle(x + iw - valueW, titleTop, valueW, D(20)), Theme.Text, TextFormatFlags.Right | TextFormatFlags.NoPrefix);
+            y += th + D(4);
+
+            // Balken
+            if (g is not null)
+            {
+                using var bg = new SolidBrush(Theme.Grid);
+                using var fg = new SolidBrush(c.IsConsequence ? ConsequenceBar : flagged ? levelColor : NormalBar);
+                g.FillRectangle(bg, x, y, iw, D(6));
+                g.FillRectangle(fg, x, y, Math.Max(2, (int)((double)c.Bytes / max * iw)), D(6));
+            }
+            y += D(10);
+
+            T(c.Tag, Theme.Bold, flagged ? levelColor : c.IsConsequence ? Theme.Muted : Theme.LevelColor(Level.Gut), x, iw);
+            if (c.What is { Length: > 0 } what)
+            {
+                y += D(2);
+                T(what, Theme.Small, Theme.Muted, x, iw);
+            }
+            foreach (var f in c.Facts)
+            {
+                y += D(3);
+                T("•  " + f, Theme.Base, Theme.Text, x, iw);
+            }
+            foreach (var a in c.Actions)
+            {
+                var lines = a.Split('\n');
+                y += D(4);
+                T("→  " + lines[0], Theme.Base, Theme.Accent, x, iw);
+                foreach (var code in lines.Skip(1))
+                    T(code, Theme.Mono, CodeColor, x + D(24), iw - D(24));
+            }
+            y += D(8);
+
+            var rect = new Rectangle(pad, top, w, y - top);
+            if (g is not null)
+            {
+                using (var s = new SolidBrush(flagged ? levelColor : c.IsConsequence ? ConsequenceBar : NormalBar))
+                    g.FillRectangle(s, rect.X, rect.Y, stripe, rect.Height);
+                using var pen = new Pen(Theme.Border);
+                g.DrawLine(pen, rect.X, rect.Bottom, rect.Right, rect.Bottom);
+                _hits.Add((rect, c));
+            }
+            y += D(2);
+        }
+
+        if (_report.CommitLines.Count > 0)
+        {
+            y += D(10);
+            foreach (var l in _report.CommitLines)
+            {
+                T(l, Theme.Small, Theme.Muted, pad, w);
+                y += D(4);
+            }
+        }
+        return y + pad;
     }
 
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
-        var hit = _hits.FirstOrDefault(h => h.Rect.Contains(e.Location)).Group;
-        if (hit is not null) GroupClicked?.Invoke(hit);
+        if (e.Button != MouseButtons.Left) return;
+        var hit = _hits.FirstOrDefault(h => h.Rect.Contains(e.Location)).Cause;
+        if (hit is not null) CauseClicked?.Invoke(hit);
+    }
+}
+
+internal static class ListViewExt
+{
+    /// <summary>Aktualisiert Zeilen an Ort und Stelle (kein Springen der Auswahl oder Scrollposition).</summary>
+    public static void Fill(this ListView lv, IReadOnlyList<(string Key, string[] Cells)> rows, Func<string, Color>? back = null)
+    {
+        lv.BeginUpdate();
+        try
+        {
+            var keys = new HashSet<string>(rows.Select(r => r.Key));
+            for (int i = lv.Items.Count - 1; i >= 0; i--)
+                if (!keys.Contains(lv.Items[i].Name)) lv.Items.RemoveAt(i);
+            for (int idx = 0; idx < rows.Count; idx++)
+            {
+                var (key, cells) = rows[idx];
+                var item = lv.Items[key];
+                if (item is null)
+                {
+                    item = new ListViewItem(cells) { Name = key };
+                    lv.Items.Insert(Math.Min(idx, lv.Items.Count), item);
+                }
+                else
+                {
+                    for (int c = 0; c < cells.Length && c < item.SubItems.Count; c++)
+                        if (item.SubItems[c].Text != cells[c]) item.SubItems[c].Text = cells[c];
+                    if (item.Index != idx)
+                    {
+                        lv.Items.Remove(item);
+                        lv.Items.Insert(Math.Min(idx, lv.Items.Count), item);
+                    }
+                }
+                if (back is not null)
+                {
+                    var color = back(key);
+                    if (item.BackColor != color) item.BackColor = color;
+                }
+            }
+        }
+        finally
+        {
+            lv.EndUpdate();
+        }
     }
 }
 

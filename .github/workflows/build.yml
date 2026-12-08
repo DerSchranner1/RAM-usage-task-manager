@@ -35,19 +35,37 @@ jobs:
           -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
           -p:Version=1.0.${{ github.run_number }} -o out
 
-      - name: Selbsttest auf echtem Windows
+      - name: Selbsttest auf echtem Windows (als Administrator)
         run: |
           $dir = Join-Path $PWD 'selbsttest'
           $p = Start-Process -FilePath out/RamWaechter.exe -ArgumentList '--selftest', "`"$dir`"" -PassThru
           $null = $p.Handle  # sonst ist ExitCode später leer
-          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Selbsttest hängt' }
+          if (-not $p.WaitForExit(200000)) { $p.Kill(); throw 'Selbsttest hängt' }
           Get-ChildItem $dir | Format-Table Name, Length
-          foreach ($f in 'diagnose.txt', 'fehler.log', 'bericht.txt', '2-apps-details.txt') {
+          foreach ($f in 'diagnose.txt', 'fehler.log', 'ursachen.txt', 'bericht.txt', '2-apps-details.txt') {
             $path = Join-Path $dir $f
             if (Test-Path $path) { "===== $f ====="; Get-Content $path -Encoding utf8 }
           }
-          Compress-Archive -Path "$dir/*" -DestinationPath RamWaechter-Selbsttest.zip -Force
           if ($p.ExitCode -ne 0) { throw "Selbsttest fehlgeschlagen (Exit-Code $($p.ExitCode))" }
+
+      - name: Selbsttest ohne Adminrechte (nur zur Info)
+        continue-on-error: true
+        run: |
+          $dir = Join-Path $PWD 'selbsttest\ohne-admin'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $exe = (Resolve-Path out/RamWaechter.exe).Path
+          runas /trustlevel:0x20000 "$exe --selftest $dir"
+          $deadline = (Get-Date).AddSeconds(200)
+          while ((Get-Date) -lt $deadline -and -not (Test-Path (Join-Path $dir 'diagnose.txt')) -and -not (Test-Path (Join-Path $dir 'fehler.log'))) { Start-Sleep 3 }
+          Start-Sleep 5
+          Get-ChildItem $dir | Format-Table Name, Length
+          foreach ($f in 'diagnose.txt', 'fehler.log', 'ursachen.txt') {
+            $path = Join-Path $dir $f
+            if (Test-Path $path) { "===== $f ====="; Get-Content $path -Encoding utf8 }
+          }
+
+      - name: Selbsttest packen
+        run: Compress-Archive -Path selbsttest/* -DestinationPath RamWaechter-Selbsttest.zip -Force
 
       - uses: actions/upload-artifact@v4
         if: always()

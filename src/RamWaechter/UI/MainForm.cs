@@ -14,6 +14,11 @@ internal sealed partial class MainForm : Form
 
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 2000 };
     private SystemCollector? _collector;
+    private InsightCollector? _insightCollector;
+    private Insights _insights = Insights.Empty;
+    private readonly PoolTracker _poolTracker = new();
+    private CauseReport _causes = CauseReport.Empty;
+    private IReadOnlyList<VmSample> _lastVms = Array.Empty<VmSample>();
     private readonly ProcessTracker _tracker = new();
     private readonly History _history = new();
     private readonly PeakStore _peaks;
@@ -52,9 +57,10 @@ internal sealed partial class MainForm : Form
 
         BuildOverview();
         BuildApps();
+        BuildSystem();
         BuildPaging();
         BuildHardware();
-        _tabs.TabPages.AddRange(new[] { _overviewTab, _appsTab, _pagingTab, _hardwareTab });
+        _tabs.TabPages.AddRange(new[] { _overviewTab, _appsTab, _systemTab, _pagingTab, _hardwareTab });
         _tabs.Font = Theme.Bold;
         _tabs.Padding = new Point(D(14), D(6));
         _tabs.SelectedIndexChanged += (_, _) => RefreshVisibleTab();
@@ -122,6 +128,8 @@ internal sealed partial class MainForm : Form
         try
         {
             _collector = await Task.Run(() => new SystemCollector());
+            var sqlSource = _collector;
+            _insightCollector = new InsightCollector(_isAdmin, () => sqlSource.SqlInstances);
             _pagefile = await Task.Run(WmiCollector.ReadPagefile);
             _lastPagefile = DateTime.Now;
         }
@@ -151,23 +159,32 @@ internal sealed partial class MainForm : Form
         try
         {
             var collector = _collector;
+            var insightCollector = _insightCollector!;
             var pagefile = _pagefile;
             bool refreshPagefile = DateTime.Now - _lastPagefile > PagefileInterval;
-            var (snap, groups, pf) = await Task.Run(() =>
+            var (snap, groups, pf, ins) = await Task.Run(() =>
             {
                 if (refreshPagefile) pagefile = WmiCollector.ReadPagefile();
                 var s = collector.Collect(pagefile);
+                insightCollector.Poll(s);
+                var insights = insightCollector.Current;
                 var tracked = _tracker.Update(s.Processes, s.System.Time);
-                return (s, AppGrouper.Build(tracked, s.Vms, s.Sql, s.System.Total), pagefile);
+                var g = AppGrouper.Build(tracked, s.Vms, s.Sql, s.System.Total, insights.Services);
+                ConfigAnnotator.Apply(g, insights, s.System.Total);
+                return (s, g, pagefile, insights);
             });
             if (refreshPagefile) _lastPagefile = DateTime.Now;
             _pagefile = pf;
 
             _sys = snap.System;
             _groups = groups;
+            _insights = ins;
+            _lastVms = snap.Vms;
             _history.Add(_sys);
             _peaks.Add(_sys);
+            _poolTracker.Add(ins.PoolTags, _sys.NonPagedPool, _sys.Time);
             _breakdown = Breakdown.Compute(_sys, _groups);
+            _causes = CauseAnalyzer.Analyze(_sys, _groups, _breakdown, _insights, _poolTracker);
             _ramVerdict = RamAnalyzer.Evaluate(_sys, _history, _groups);
             _pagingVerdict = PagingAnalyzer.Evaluate(_sys, _history, _pagefile, _groups);
             if (_hardware is not null)
@@ -205,7 +222,7 @@ internal sealed partial class MainForm : Form
     private string StatusText(Snapshot snap)
     {
         string since = _history.Start is DateTime t ? Fmt.Duration(DateTime.Now - t) : "–";
-        string admin = _isAdmin ? "Administrator" : "ohne Adminrechte (Pfade von Systemprozessen und evtl. Hyper-V-Werte fehlen)";
+        string admin = _isAdmin ? "als Administrator" : "ohne Adminrechte (was das ändert: siehe Übersicht)";
         return $"Misst seit {since} alle 2 s · {snap.Processes.Count} Prozesse · {admin}";
     }
 
@@ -215,6 +232,7 @@ internal sealed partial class MainForm : Form
         var tab = _tabs.SelectedTab;
         if (tab == _overviewTab) UpdateOverview();
         else if (tab == _appsTab) UpdateApps();
+        else if (tab == _systemTab) UpdateSystem();
         else if (tab == _pagingTab) UpdatePaging();
         else if (tab == _hardwareTab) UpdateHardware();
     }
@@ -225,10 +243,21 @@ internal sealed partial class MainForm : Form
         SelectApp(g.Key);
     }
 
+    private void ShowCause(Cause c)
+    {
+        if (c.Kind is CauseKind.Kernel || (c.Kind is CauseKind.Unassigned && c.GroupKey is null))
+        {
+            _tabs.SelectedTab = _systemTab;
+            return;
+        }
+        _tabs.SelectedTab = _appsTab;
+        if (c.GroupKey is { } key && _groups.Any(g => g.Key == key)) SelectApp(key);
+    }
+
     private string? BuildReport() =>
         _sys is null || _ramVerdict is null || _pagingVerdict is null
             ? null
-            : ReportBuilder.Build(_sys, _ramVerdict, _pagingVerdict, _breakdown, _groups, _hardware, _upgrade, _pagefile);
+            : ReportBuilder.Build(_sys, _ramVerdict, _pagingVerdict, _breakdown, _groups, _hardware, _upgrade, _pagefile, _causes);
 
     private void CopyReport()
     {

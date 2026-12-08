@@ -20,10 +20,21 @@ SmartScreen-Warnung auf „Weitere Informationen“ → „Trotzdem ausführen�
 - Urteil „Bremst der RAM gerade?“ mit Begründung. Hohe Auslastung durch Standby-Cache gilt als normal,
   echter Mangel ist wenig verfügbarer RAM bei gleichzeitigem Nachladen von der Platte oder ein Commit
   nahe am Limit.
+- **Woher kommt die Auslastung?** Jede Ursache mit Größe, Urteil (normal / prüfen / nicht normal),
+  Messwerten und konkreten Schritten, z. B.:
+  - „SQL Server 6,1 GB – kein Limit gesetzt. „max server memory“ = 2147483647 MB. Setzen auf 4096 MB:
+    in SSMS … oder per T-SQL …“ (Einstellung wird per Windows-Anmeldung nur gelesen);
+  - „Kernel & Treiber 6,2 GB – nicht normal. Pool-Tag „Xyz1“ 4 GB → vermutlich xyzflt.sys (Hersteller)“;
+  - „Nicht zugeordnet 6,9 GB – vermutlich Hyper-V-VM „Dev““ (erkannt über laufende VM-Prozesse und
+    offene VM-Fenster, auch ohne Adminrechte);
+  - „Chrome 2,0 GB – normal“; „Speicherkomprimierung – Folge, keine Ursache“.
+
+  Oben steht „Zuerst prüfen“ mit den wichtigsten Empfehlungen. Rechtsklick kopiert alles als Text.
 - Aufteilung des eingebauten RAM: Programme, virtuelle Maschinen, SQL Server (gesperrte Seiten),
-  komprimiert, Kernel/Treiber, Dateicache, geändert, geteilt/sonstiges, Standby, frei,
+  komprimiert, Kernel/Treiber, Dateicache, geändert, nicht zugeordnet, Standby, frei,
   hardware-reserviert. Fährt man mit der Maus über einen Bereich, erscheint die Erklärung.
-- Größte Verbraucher, Kennzahlen, Verlauf der letzten 10 Minuten.
+- „Wofür als Administrator starten?“: zeigt, was gerade fehlt und als Admin dazukäme.
+- Kennzahlen, Verlauf der letzten 10 Minuten.
 
 **Apps**
 - Prozesse zu Apps zusammengefasst (z. B. rider64 + Rider.Backend, alle chrome.exe), mit privatem
@@ -35,6 +46,18 @@ SmartScreen-Warnung auf „Weitere Informationen“ → „Trotzdem ausführen�
 - Zu rund 40 bekannten Programmen: warum sie so viel brauchen, was normal ist und konkrete Schritte
   zum Begrenzen (T-SQL für `max server memory`, `.wslconfig`, `Set-VMMemory`, Rider-Einstellungen …).
   Erkennt außerdem, wenn SQL Server ohne Speicherlimit läuft.
+- Spalte „Limit / Einstellung“ mit den gelesenen Grenzen: `max server memory` von SQL Server,
+  `memory=` aus `.wslconfig`, Docker-Speicher, `-Xmx` aus den `.vmoptions` von Rider und anderen
+  JetBrains-IDEs.
+- Unbekannte Prozesse, die Windows-Dienste sind, bekommen Namen und Beschreibung des Dienstes; bei
+  svchost steht, welche Dienste im größten Prozess stecken.
+
+**Treiber & VMs**
+- Virtuelle Maschinen mit RAM und Einstellung (statischer oder dynamischer Arbeitsspeicher, Min/Max).
+- Kernel-Pool nach Tag mit Zuwachs seit Start und vermutetem Treiber (Tag-Suche in den Dateien aller
+  geladenen Treiber, wie `findstr` in der Microsoft-Anleitung).
+- Seiten-Analyse wie RAMMap (nur als Administrator): jede RAM-Seite nach Verwendung, z. B. „von
+  Treibern gesperrt“ (Hyper-V-VMs, Grafik), geteilte Dateien, Seitentabellen, AWE.
 
 **Auslagerung**
 - Urteil, ob die Auslagerung normal ist, plus geschätzter Leistungsverlust: Lesevorgänge pro Sekunde
@@ -66,19 +89,30 @@ SmartScreen-Warnung auf „Weitere Informationen“ → „Trotzdem ausführen�
 | Hyper-V-VMs | `\Hyper-V VM Vid Partition(*)\Physical Pages Allocated` |
 | SQL Server | `SQLServer:Memory Manager` / `MSSQL$INSTANZ:…` (Total/Target Server Memory, Page Life Expectancy) |
 | Riegel, Slots, Auslagerungsdatei | WMI (`Win32_PhysicalMemory`, `Win32_PhysicalMemoryArray`, `Win32_PageFileUsage`) |
+| Kernel-Pool nach Tag | `NtQuerySystemInformation(SystemPoolTagInformation)` wie poolmon; Treiber über `Win32_SystemDriver` |
+| Dienste je Prozess | WMI `Win32_Service` (ohne Adminrechte) |
+| Hyper-V-Einstellungen | WMI `root\virtualization\v2` (Admin oder Gruppe „Hyper-V-Administratoren“), VM-Namen auch aus offenen vmconnect-Fenstern |
+| SQL-Server-Limit | `sys.configurations` und `sys.dm_os_process_memory` per Windows-Anmeldung, nur lesend |
+| WSL, Docker, Rider | `%UserProfile%\.wslconfig`, `%AppData%\Docker\settings-store.json`, `*.vmoptions` |
+| Seiten-Analyse | `NtQuerySystemInformation(SystemSuperfetchInformation)` wie RAMMap (nur Admin) |
+| Gemeinsamer GPU-Speicher | `\GPU Adapter Memory(*)\Shared Usage` |
 
 ## Grenzen
 
-- „Geteilt & Sonstiges“ ist ein Rest: gemeinsam genutzte DLLs, gemappte Dateien, Seitentabellen und
-  von Treibern gesperrter Speicher. Genauer schlüsselt das nur RAMMap auf.
+- „Nicht zugeordnet“ ist ein Rest: gemeinsam genutzte DLLs, gemappte Dateien, Seitentabellen, von
+  Treibern gesperrter Speicher und Gast-RAM klassischer Hyper-V-VMs. Ohne Adminrechte nennt RamWächter
+  die wahrscheinlichen Ursachen, als Administrator schlüsselt die Seiten-Analyse ihn genau auf.
+- Die Zuordnung Pool-Tag → Treiber ist eine Suche nach den 4 Zeichen in den Treiberdateien. Ein
+  Treffer heißt „vermutlich“.
 - „Nicht im RAM“ enthält auch reservierten, aber nie benutzten Speicher. Das ist nicht automatisch
   ausgelagert.
 - Die Leistungseinbuße ist eine Schätzung aus Zugriffen × Zugriffszeit. Hard Faults zählen auch das
   normale Laden von Programmdateien. Deshalb wertet RamWächter sie nur bei knappem RAM als Problem.
 - Die Slot-Anzahl kommt aus dem BIOS und ist bei manchen Boards falsch. Vor dem Kauf im Handbuch
   prüfen.
-- Ohne Adminrechte fehlen Pfade von Systemprozessen und eventuell die Hyper-V-Werte. Dafür gibt es
-  „Als Administrator neu starten“.
+- Ohne Adminrechte fehlen der RAM der Hyper-V-VMs, die Seiten-Analyse und Pfade einiger
+  Systemprozesse. Dafür gibt es „Als Administrator neu starten“. RamWächter liest nur und ändert nichts,
+  auch nicht als Administrator.
 
 ## Bauen
 

@@ -9,7 +9,8 @@ internal sealed partial class MainForm
     private readonly VerdictView _ramView = new("Bremst der RAM gerade?");
     private readonly RamBar _bar = new();
     private readonly MetricsGrid _overviewMetrics = new("Kennzahlen");
-    private readonly TopList _top = new();
+    private readonly CauseList _causeList = new();
+    private readonly TextCard _adminCard = new("Wofür als Administrator starten?");
     private LineChart _usageChart = null!;
 
     private void BuildOverview()
@@ -21,11 +22,13 @@ internal sealed partial class MainForm
 
         var stack = new StackPanel { Dock = DockStyle.Fill };
         stack.Add(_ramView);
+        stack.Add(_causeList);
         stack.Add(_bar);
-        stack.Add(_top);
+        stack.Add(_adminCard);
         stack.Add(_overviewMetrics);
         stack.Add(_usageChart);
-        _top.GroupClicked += ShowGroup;
+        _causeList.CauseClicked += ShowCause;
+        _adminCard.Visible = !_isAdmin;
         _overviewTab.Controls.Add(stack);
         _overviewTab.BackColor = Theme.Page;
     }
@@ -35,7 +38,10 @@ internal sealed partial class MainForm
         var s = _sys!;
         if (_ramVerdict is not null) _ramView.Set(_ramVerdict);
         _bar.Set(_breakdown);
-        _top.Set(_groups);
+        _causeList.Set(_causes);
+        if (!_isAdmin && _causes.AdminBenefits.Count > 0)
+            _adminCard.Set(_causes.AdminBenefits.Take(_causes.AdminBenefits.Count - 1).Select(b => "•  " + b)
+                .Append(_causes.AdminBenefits[^1] + " Neustart über den Knopf „Als Administrator neu starten“ oben rechts.").ToList());
         _usageChart.Set(_history.Samples);
 
         double inputAvg = _history.Average(RamAnalyzer.RecentWindow, x => x.PagesInputPerSec);
@@ -60,7 +66,9 @@ internal sealed partial class MainForm
             ("Spitze dieser Sitzung", _history.PeakInUse is { } p ? $"{Fmt.Bytes(p.InUse)} um {p.Time:HH:mm}" : "–",
                 "Höchster RAM-Verbrauch (ohne Cache), seit RamWächter läuft."),
             ("Zeit unter RAM-Druck", $"{Fmt.Pct(_history.PressureFraction)} von {Fmt.Duration(_history.Measured)}",
-                "Anteil der Zeit, in der wenig RAM verfügbar war und gleichzeitig viel nachgeladen wurde (oder das Commit-Limit fast erreicht war)."),
+                "Anteil der Zeit, in der wenig RAM verfügbar war und gleichzeitig viel von der Platte nachgeladen wurde. Nur das bremst spürbar."),
+            ("Zusage über 90 %", $"{Fmt.Pct(_history.CommitRiskFraction)} der Zeit",
+                "Anteil der Zeit, in der die Zusagegrenze (RAM + Auslagerungsdatei) fast erreicht war. Das bremst nicht, aber am Limit können Programme abstürzen."),
             ("Kernel-Pools", $"{Fmt.Bytes(s.NonPagedPool)} / {Fmt.Bytes(s.PagedPool)}",
                 "Nicht auslagerbarer / auslagerbarer Pool von Windows und Treibern. Nicht auslagerbar über ~1–2 GB deutet auf ein Treiberproblem hin."),
         });

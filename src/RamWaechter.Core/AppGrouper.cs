@@ -24,6 +24,18 @@ public sealed class AppGroup
     /// <summary>Konkrete Beobachtungen für diese App (z. B. „kein Limit gesetzt“).</summary>
     public List<string> Notes { get; } = new();
 
+    /// <summary>Gelesene Einstellungen (Limit, Konfigurationsdatei …), z. B. „max server memory: kein Limit“.</summary>
+    public List<string> Settings { get; } = new();
+    /// <summary>Kurzform für die Spalte „Limit / Einstellung“.</summary>
+    public string? LimitLabel { get; set; }
+    /// <summary>true, wenn ein Limit fehlt, das gesetzt werden sollte.</summary>
+    public bool MissingLimit { get; set; }
+    /// <summary>Windows-Dienste in den Prozessen dieser App.</summary>
+    public List<ServiceInfo> Services { get; } = new();
+    public long Handles { get; set; }
+    /// <summary>Gemeinsam genutzter Teil der Arbeitssätze (DLLs, gemappte Dateien), mehrfach gezählt.</summary>
+    public ulong SharedWs { get; set; }
+
     public ulong TotalRam => PrivateWs + HiddenBytes;
     public AppKind Kind => Known?.Kind ?? AppKind.Normal;
 }
@@ -37,8 +49,10 @@ public static class AppGrouper
         IReadOnlyList<TrackedProcess> processes,
         IReadOnlyList<VmSample> vms,
         IReadOnlyList<SqlSample> sql,
-        ulong totalPhysical)
+        ulong totalPhysical,
+        IReadOnlyDictionary<int, IReadOnlyList<ServiceInfo>>? services = null)
     {
+        services ??= new Dictionary<int, IReadOnlyList<ServiceInfo>>();
         var groups = new Dictionary<string, AppGroup>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var tp in processes)
@@ -47,13 +61,20 @@ public static class AppGrouper
             if (p.Pid == 0) continue; // Leerlaufprozess
             var known = AppCatalog.Match(p.Name);
             string key = known?.Key ?? "proc:" + p.Name.ToLowerInvariant();
+            services.TryGetValue(p.Pid, out var svc);
             if (!groups.TryGetValue(key, out var g))
             {
-                string name = known?.Name ?? (string.IsNullOrWhiteSpace(p.Description) ? p.Name : $"{p.Description} ({p.Name})");
+                string? label = !string.IsNullOrWhiteSpace(p.Description) ? p.Description
+                    : svc is { Count: 1 } ? svc[0].DisplayName
+                    : null;
+                string name = known?.Name ?? (label is null || label.Equals(p.Name, StringComparison.OrdinalIgnoreCase) ? p.Name : $"{label} ({p.Name})");
                 g = new AppGroup { Key = key, Name = name, Known = known };
                 groups[key] = g;
             }
             g.Processes.Add(tp);
+            if (svc is not null) g.Services.AddRange(svc);
+            g.Handles += p.HandleCount;
+            g.SharedWs += p.WorkingSet > p.PrivateWorkingSet ? p.WorkingSet - p.PrivateWorkingSet : 0;
             g.PrivateWs += p.PrivateWorkingSet;
             g.PrivateBytes += p.PrivateBytes;
             g.NotResident += p.NotResident;
@@ -71,6 +92,12 @@ public static class AppGrouper
                 g.Notes.Add($"Wächst seit mehreren Minuten stetig um ca. {Fmt.Num(g.GrowthMbPerMin)} MB/min. Mögliches Speicherleck – beobachten, ggf. neu starten.");
             if (g.Known is null && g.TotalRam >= LargeUnknownThreshold)
                 g.Notes.Add(AppCatalog.GenericLargeTip);
+            if (g.Known is null && g.Services.Count > 0)
+            {
+                var s0 = g.Services[0];
+                g.Notes.Add($"Windows-Dienst „{s0.DisplayName}“ ({s0.Name})" + (s0.Description is { Length: > 0 } d ? $": {Shorten(d, 220)}" : "."));
+            }
+            if (g.Key == "svchost") AddSvchostNote(g);
             if (g.Key == "webview2")
             {
                 var parents = g.Processes.Select(p => p.ParentName).Where(n => n is not null && !n.Equals("msedgewebview2", StringComparison.OrdinalIgnoreCase))
@@ -80,6 +107,18 @@ public static class AppGrouper
         }
 
         return groups.Values.OrderByDescending(g => g.TotalRam).ToList();
+    }
+
+    private static string Shorten(string s, int max) => s.Length <= max ? s : s[..max].TrimEnd() + " …";
+
+    private static void AddSvchostNote(AppGroup g)
+    {
+        var big = g.Processes.OrderByDescending(p => p.Sample.PrivateWorkingSet).Take(3)
+            .Select(p => (p, svc: g.Services.Where(s => s.Pid == p.Sample.Pid).ToList()))
+            .Where(x => x.svc.Count > 0 && x.p.Sample.PrivateWorkingSet >= 64UL << 20).ToList();
+        foreach (var (p, svc) in big)
+            g.Notes.Add($"svchost PID {p.Sample.Pid} ({Fmt.Bytes(p.Sample.PrivateWorkingSet)}): " +
+                        string.Join(", ", svc.Take(4).Select(s => $"{s.DisplayName} ({s.Name})")) + (svc.Count > 4 ? $" und {svc.Count - 4} weitere" : ""));
     }
 
     /// <summary>
