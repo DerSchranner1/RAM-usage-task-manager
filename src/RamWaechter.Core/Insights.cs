@@ -184,6 +184,9 @@ public sealed record PageUsage(IReadOnlyDictionary<PageUse, ulong> Active, ulong
         PageUse.PagedPool => "Kernel und Treiber, auslagerbar (z. B. Registry, Dateisystem).",
         PageUse.Metafile => "NTFS-Verwaltungsdaten. Viel davon nach Durchsuchen vieler Dateien (Virenscan, Backup, Indexer).",
         PageUse.KernelStack => "Je Thread ein Stack im Kernel. Viel davon heißt: sehr viele Threads.",
+        PageUse.SystemPte => "Adressbereich des Kernels für Treiber, Grafik und Systemdaten.",
+        PageUse.SessionPrivate => "Speicher der Anmeldesitzung (Desktop, Fenster, Grafik-Oberfläche).",
+        PageUse.Other => "Seiten ohne eindeutige Zuordnung.",
         _ => "",
     };
 }

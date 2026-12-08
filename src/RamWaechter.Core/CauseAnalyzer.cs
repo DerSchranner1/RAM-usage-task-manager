@@ -142,7 +142,8 @@ public static class CauseAnalyzer
             head.Append("Auffällig: " + string.Join(", ", flagged.OrderByDescending(c => c.Level).ThenByDescending(c => c.Bytes).Take(3)
                 .Select(c => $"{c.Title} {Fmt.Bytes(c.Bytes)} ({c.Tag})")) + ".");
         else
-            head.Append("Nichts Auffälliges. Größte Posten: " + string.Join(", ", ordered.Take(3).Select(c => $"{c.Title} {Fmt.Bytes(c.Bytes)}")) + ", alle im normalen Rahmen.");
+            head.Append("Nichts Auffälliges. Größte Posten: " + string.Join(", ", ordered.Where(c => c.Kind != CauseKind.OtherApps).Take(3)
+                .Select(c => $"{c.Title} {Fmt.Bytes(c.Bytes)}")) + ", alle im normalen Rahmen.");
 
         var checks = flagged.OrderByDescending(c => c.Level).ThenByDescending(c => c.Bytes)
             .Select(c => c.Check).OfType<string>().Distinct().Take(5).ToList();
@@ -379,7 +380,8 @@ public static class CauseAnalyzer
     {
         drivers = null;
         if (PoolTags.Lookup(tag) is { } k) return $"{k.Owner}: {k.Meaning}";
-        if (!ins.TagOwners.TryGetValue(tag, out var owners)) return "Besitzer wird gesucht …";
+        if (!ins.TagOwners.TryGetValue(tag, out var owners))
+            return ins.DriverCount == 0 ? "Treiberliste wird gelesen …" : "Besitzer wird gesucht …";
         drivers = owners;
         return owners.Count switch
         {
@@ -435,12 +437,8 @@ public static class CauseAnalyzer
                 (PageUse.SystemPte, pg.Get(PageUse.SystemPte)),
             };
             var big = parts.Where(p => p.Bytes >= 64 * MB).OrderByDescending(p => p.Bytes).Take(4).ToList();
-            if (big.Count > 0)
-            {
-                facts.Add("Laut Seiten-Analyse (wie RAMMap) steckt im Rest vor allem:");
-                foreach (var (use, b) in big)
-                    facts.Add($"{PageUsage.Label(use)}: {Fmt.Bytes(b)}. {PageUsage.Meaning(use)}");
-            }
+            foreach (var (use, b) in big)
+                facts.Add($"Seiten-Analyse: {PageUsage.Label(use)} {Fmt.Bytes(b)}. {PageUsage.Meaning(use)}".TrimEnd());
             var dl = parts[0].Bytes;
             if (level >= Level.Hinweis && dl >= 2 * GB && hv.ClassicRunning == 0)
             {

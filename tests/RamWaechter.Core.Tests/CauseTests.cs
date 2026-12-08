@@ -50,7 +50,7 @@ public class PoolTagTests
         {
             new PoolTagUsage("Xyz1", 0, 3 * Make.GB, 0, 0),
             new PoolTagUsage("Proc", 0, 2 * Make.GB, 0, 0),
-            new PoolTagUsage("Tiny", 0, 10 * Make.MB, 0, 0),
+            new PoolTagUsage("Tiny", 0, 512 * 1024, 0, 0),
         };
         Assert.Equal(new[] { "Xyz1" }, PoolTags.TagsToResolve(tags));
     }
@@ -336,7 +336,7 @@ public class CauseTests
         }, 0, 0, 0, 0, TimeSpan.Zero);
         var r = Run(s, groups, new Insights { IsAdmin = true, Pages = pages });
         var rest = Assert.Single(r.Causes, c => c.Kind == CauseKind.Unassigned);
-        Assert.Contains(rest.Facts, f => f.StartsWith("Von Treibern gesperrt (Driver Locked): 9,0 GB"));
+        Assert.Contains(rest.Facts, f => f.StartsWith("Seiten-Analyse: Von Treibern gesperrt (Driver Locked) 9,0 GB"));
         Assert.DoesNotContain(rest.Actions, a => a.Contains("Als Administrator"));
         Assert.Empty(r.AdminBenefits);
     }

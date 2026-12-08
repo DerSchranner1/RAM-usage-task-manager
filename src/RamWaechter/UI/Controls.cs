@@ -672,6 +672,7 @@ internal sealed class SmoothListView : ListView
         FullRowSelect = true;
         HideSelection = false;
         MultiSelect = false;
+        ShowItemToolTips = true;
         Font = Theme.Base;
         BorderStyle = BorderStyle.FixedSingle;
     }

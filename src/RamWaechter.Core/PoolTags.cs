@@ -84,7 +84,7 @@ public static class PoolTags
     }
 
     /// <summary>Tags, deren Besitzer in den Treiberdateien gesucht werden sollen.</summary>
-    public static IReadOnlyList<string> TagsToResolve(IReadOnlyList<PoolTagUsage> tags, ulong minBytes = 64UL << 20, int max = 8) =>
+    public static IReadOnlyList<string> TagsToResolve(IReadOnlyList<PoolTagUsage> tags, ulong minBytes = 1UL << 20, int max = 40) =>
         tags.Where(t => t.Total >= minBytes && Lookup(t.Tag) is not { Windows: true } && t.Tag.Trim('.', ' ').Length >= 3)
             .OrderByDescending(t => t.Total).Take(max).Select(t => t.Tag).ToList();
 
