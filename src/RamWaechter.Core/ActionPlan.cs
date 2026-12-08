@@ -27,20 +27,25 @@ public static class Vendors
 {
     private static readonly string[] SecurityNames =
     {
-        "Sophos", "CrowdStrike", "McAfee", "Trellix", "Symantec", "Broadcom", "Trend Micro", "ESET", "Kaspersky", "Bitdefender",
-        "SentinelOne", "Sentinel Labs", "Carbon Black", "Cisco", "Palo Alto", "Zscaler", "Netskope", "Forcepoint", "Check Point",
-        "Fortinet", "Cylance", "BlackBerry", "Malwarebytes", "F-Secure", "WithSecure", "G DATA", "Avast", "AVG", "Norton", "Gen Digital",
-        "Webroot", "Cybereason", "Elastic", "Tanium", "Ivanti", "Absolute Software", "Panda Security", "Avira", "Acronis", "Rapid7",
-        "Qualys", "Tenable", "Varonis", "Digital Guardian", "Proofpoint", "Code42", "ThreatLocker", "Huntress", "Arctic Wolf",
+        // Nur eindeutige Namen: „Broadcom“ oder „Cisco“ allein wären auch Speicher- und Netzwerktreiber.
+        "Sophos", "CrowdStrike", "McAfee", "Trellix", "Symantec", "Trend Micro", "ESET", "Kaspersky", "Bitdefender",
+        "SentinelOne", "Sentinel Labs", "Carbon Black", "Cisco Secure", "Cisco AMP", "Palo Alto Networks", "Zscaler", "Netskope", "Forcepoint",
+        "Check Point", "Fortinet", "Cylance", "Malwarebytes", "F-Secure", "WithSecure", "G DATA", "Avast", "AVG Technologies", "Norton",
+        "Gen Digital", "Webroot", "Cybereason", "Elasticsearch", "Elastic Endpoint", "Tanium", "Ivanti", "Absolute Software", "Panda Security",
+        "Avira", "Acronis", "Rapid7", "Qualys", "Tenable", "Varonis", "Digital Guardian", "Proofpoint", "Code42", "ThreatLocker", "Huntress",
+        "Arctic Wolf",
     };
 
-    /// <summary>Herstellername, wenn der Treiber zu Sicherheitssoftware gehört, sonst null.</summary>
+    private static readonly System.Text.RegularExpressions.Regex SecurityPattern = new(
+        @"\b(" + string.Join("|", SecurityNames.Select(System.Text.RegularExpressions.Regex.Escape)) + @")\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>Herstellername, wenn der Treiber zu Sicherheitssoftware gehört, sonst null (ganze Wörter, „Reset“ ist nicht ESET).</summary>
     public static string? Security(DriverInfo d)
     {
-        string text = $"{d.Company} {d.Description} {d.DisplayName}";
-        foreach (var n in SecurityNames)
-            if (text.Contains(n, StringComparison.OrdinalIgnoreCase)) return n;
-        return null;
+        var m = SecurityPattern.Match($"{d.Company} {d.Description} {d.DisplayName}");
+        if (!m.Success) return null;
+        return SecurityNames.First(n => n.Equals(m.Value, StringComparison.OrdinalIgnoreCase));
     }
 }
 
@@ -107,11 +112,18 @@ public static class ActionPlanner
         // --- Normal, nichts tun
         foreach (var c in causes.Causes.Where(c => c.Level == Level.Gut && c.Bytes >= 200 * MB))
         {
-            string detail = c.Norm?.Range is { } r && c.Kind == CauseKind.App
-                ? $"üblich {Fmt.Bytes(r.Low)}–{Fmt.Bytes(r.High)} ({r.Basis})"
-                : c.Tag;
+            string detail = c.Kind switch
+            {
+                CauseKind.App when c.Norm?.Range is { } r => $"Üblich {Fmt.Bytes(r.Low)}–{Fmt.Bytes(r.High)} ({r.Basis}).",
+                CauseKind.Kernel => "Windows und Treiber im üblichen Rahmen.",
+                CauseKind.Unassigned => "Geteilte DLLs, Seitentabellen, Treiber-Speicher. Aufgeschlüsselt im Tab „Speicherseiten“.",
+                CauseKind.OtherApps => "Viele kleine Programme, keines auffällig.",
+                CauseKind.Cache => "Beschleunigt Dateizugriffe und wird bei Bedarf freigegeben.",
+                CauseKind.Compression => "Folge von RAM-Druck, keine eigene Ursache.",
+                _ => c.Tag.Length > 0 ? char.ToUpper(c.Tag[0]) + c.Tag[1..] + "." : "",
+            };
             items.Add(new ActionItem(ActionOwner.Fine, Level.Gut, $"{c.Title} {Fmt.Bytes(c.Bytes)}", detail,
-                c.IsConsequence ? "Folge, keine Ursache" : "normal", c.Kind == CauseKind.Kernel ? "drivers" : c.Kind == CauseKind.Unassigned ? "pages" : "apps", c.GroupKey));
+                "", c.Kind == CauseKind.Kernel ? "drivers" : c.Kind is CauseKind.Unassigned or CauseKind.Cache ? "pages" : "apps", c.GroupKey));
         }
         if (s.Standby >= GB)
             items.Add(new ActionItem(ActionOwner.Fine, Level.Gut, $"Standby-Cache {Fmt.Bytes(s.Standby)}",
@@ -120,7 +132,7 @@ public static class ActionPlanner
             items.Add(new ActionItem(ActionOwner.Fine, Level.Gut, $"Auslastung {Fmt.Pct(s.InUseFraction)}",
                 $"Hohe Auslastung allein bremst nicht. Entscheidend: verfügbar {Fmt.Bytes(s.Available)} und kaum Nachladen von der SSD.", "bremst nicht"));
         items.Add(new ActionItem(ActionOwner.Fine, Level.Gut, "RAM-Cleaner, „Standby leeren“",
-            "Nicht nötig. Windows verwaltet den Cache selbst. Danach lädt alles neu von der SSD und wird eher langsamer.", "nicht tun"));
+            "Nicht nötig. Windows verwaltet den Cache selbst. Danach lädt alles neu von der SSD und wird eher langsamer.", ""));
 
         var ordered = items.OrderBy(i => i.Owner).ThenByDescending(i => i.Level).ToList();
         return new ActionPlan(ordered);

@@ -180,7 +180,15 @@ public sealed record PageUsage(IReadOnlyDictionary<PageUse, ulong> Active, ulong
     public IReadOnlyList<ulong> StandbyPriority { get; init; } = Array.Empty<ulong>();
 
     public ulong Cell(PageUse u, PageList l) => Matrix.Count == 13 * 8 ? Matrix[(int)u * 8 + (int)l] : 0;
-    public ulong RowTotal(PageUse u) => Matrix.Count == 13 * 8 ? (ulong)Enumerable.Range(0, 8).Sum(l => (decimal)Matrix[(int)u * 8 + l]) : Get(u);
+    /// <summary>
+    /// Belegte Seiten einer Verwendung über alle Listen. Freie, genullte und defekte Seiten zählen nicht mit:
+    /// Ihr Verwendungsfeld ist nur ein Überbleibsel der früheren Nutzung.
+    /// </summary>
+    public ulong RowTotal(PageUse u) => Matrix.Count == 13 * 8
+        ? (ulong)InUseLists.Sum(l => (decimal)Matrix[(int)u * 8 + (int)l])
+        : Get(u);
+
+    private static readonly PageList[] InUseLists = { PageList.Standby, PageList.Modified, PageList.ModifiedNoWrite, PageList.Active, PageList.Transition };
 
     public ulong Get(PageUse u) => Active.TryGetValue(u, out var v) ? v : 0;
     public ulong ActiveTotal => (ulong)Active.Values.Sum(v => (decimal)v);

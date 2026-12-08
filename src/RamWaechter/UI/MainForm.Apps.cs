@@ -83,6 +83,9 @@ internal sealed partial class MainForm
         _appsTab.Controls.Add(legend);
         _appsTab.Resize += (_, _) =>
         {
+            // Legende umbrechen statt abschneiden.
+            int lw = Math.Max(D(300), _appsTab.ClientSize.Width);
+            if (legend.MaximumSize.Width != lw) legend.MaximumSize = new Size(lw, 0);
             if (_appSplit.Height > D(300) && !_appSplitInitialized)
             {
                 _appSplit.SplitterDistance = (int)(_appSplit.Height * 0.5);

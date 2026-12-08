@@ -14,7 +14,7 @@ internal sealed partial class MainForm
     private readonly TabPage _bootTab = new("Neustarts & Verlauf");
     private readonly DetailCard _bootCard = new("Wann wurde zuletzt richtig neu gestartet?");
     private readonly ButtonCard _taskCard = new("Kernel-Speicher auch messen, wenn RamWächter nicht läuft");
-    private readonly TimeChart _kernelChart = new("Kernel-Speicher über die Tage (gestrichelt = echter Neustart)", v => Fmt.Bytes((ulong)Math.Max(0, v)));
+    private readonly TimeChart _kernelChart = new("Kernel-Speicher über die Tage (gestrichelt = echter Neustart)", v => Fmt.Bytes((ulong)Math.Max(0, v))) { Bytes = true };
     private readonly ListCard _tagTrendList = new("Treiber-Speicher seit dem letzten echten Neustart", "wächst etwas stetig? · Spaltenkopf anklicken = sortieren") { ListHeight = 300 };
     private readonly ListCard _sessionList = new("Windows-Sitzungen im Verlauf", "eine Sitzung = Zeit zwischen zwei echten Neustarts") { ListHeight = 150 };
     private readonly ListCard _eventList = new("Ein- und Ausschalten laut Windows-Protokoll", "neueste zuerst") { ListHeight = 300 };
@@ -51,7 +51,6 @@ internal sealed partial class MainForm
     {
         var b = _boot;
         var facts = new List<string>(b.Facts);
-        if (b.LastFullBoot is DateTime lf) facts.Insert(0, $"Letzter echter Neustart: {Fmt.Date(lf)}{(b.AtLeast ? " oder früher" : "")}.");
         facts.Add("Warum wichtig? Beim „Herunterfahren“ mit Schnellstart (Standard bei Windows 10/11) wird der Windows-Kern nur in den Ruhezustand geschickt. " +
                   "Speicher, den Treiber belegen und nicht mehr freigeben, bleibt dann erhalten und wächst über Tage weiter. Nur „Neu starten“ leert ihn.");
         _bootCard.Set(b.Level, b.Headline, facts, b.Actions);
@@ -84,7 +83,7 @@ internal sealed partial class MainForm
         else
         {
             text = "Aus: Gemessen wird nur, solange dieses Fenster offen ist (alle 10 Minuten). Einschalten legt eine geplante Aufgabe „" + BackgroundTask.TaskName +
-                   "“ an (nur für dein Benutzerkonto, keine Adminrechte nötig). Damit erkennt RamWächter auch über Tage, ob ein Treiber wie Sophos stetig wächst.";
+                   "“ an (nur für dein Benutzerkonto, keine Adminrechte nötig). Damit erkennt RamWächter auch über Tage, ob ein Treiber (z. B. eines Virenscanners) stetig wächst.";
             button = "Einschalten";
         }
         text += $"\nGespeichert: {_kernelData.Points.Count} Messungen in {file}";

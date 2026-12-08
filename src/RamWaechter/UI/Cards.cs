@@ -25,7 +25,14 @@ internal sealed class StatusTiles : CardControl
         Relayout();
     }
 
-    private int Cols(int width) => Math.Clamp((width + Gap) / (MinTile + Gap), 1, Math.Max(1, _tiles.Count));
+    /// <summary>So viele Spalten wie passen, aber gleichmäßig verteilt (6 Kacheln: 6, 3 oder 2 je Zeile, nie 4 + 2).</summary>
+    private int Cols(int width)
+    {
+        int n = Math.Max(1, _tiles.Count);
+        int fit = Math.Clamp((width + Gap) / (MinTile + Gap), 1, n);
+        int rows = (n + fit - 1) / fit;
+        return (n + rows - 1) / rows;
+    }
 
     private int TileWidth(int width) => (width - (Cols(width) - 1) * Gap) / Cols(width);
 
@@ -300,6 +307,8 @@ internal sealed class TimeChart : CardControl
     private IReadOnlyList<TimeSeries> _series = Array.Empty<TimeSeries>();
     private IReadOnlyList<(DateTime Time, string Label)> _markers = Array.Empty<(DateTime, string)>();
     private string _empty = "Noch keine Messungen gespeichert.";
+    /// <summary>Werte sind Bytes: Achse in runden MB/GB statt runden Byte-Zahlen.</summary>
+    public bool Bytes { get; init; }
 
     public TimeChart(string title, Func<double, string> format)
     {
@@ -340,11 +349,14 @@ internal sealed class TimeChart : CardControl
             return;
         }
         DateTime start = all.Min(p => p.Time), end = all.Max(p => p.Time);
-        foreach (var m in _markers.Where(m => m.Time >= start - TimeSpan.FromDays(2)))
-            if (m.Time < start) start = m.Time;
-        if (end - start < TimeSpan.FromHours(1)) start = end - TimeSpan.FromHours(1);
+        // Den Neustart direkt vor der ersten Messung mit zeigen (Beginn der Sitzung), ältere nicht.
+        var before = _markers.Where(m => m.Time < start && m.Time >= start - TimeSpan.FromDays(2)).Select(m => m.Time).DefaultIfEmpty().Max();
+        if (before != default) start = before;
+        if (end - start < TimeSpan.FromMinutes(20)) start = end - TimeSpan.FromMinutes(20);
         double span = (end - start).TotalSeconds;
-        double max = NiceCeiling(Math.Max(1, all.Max(p => p.Value) * 1.15));
+        double peak = Math.Max(1, all.Max(p => p.Value) * 1.15);
+        double unit = Bytes ? (peak >= 1 << 30 ? 1 << 30 : 1 << 20) : 1;
+        double max = NiceCeiling(peak / unit) * unit;
 
         using var grid = new Pen(Theme.Grid);
         for (int i = 0; i <= 4; i++)
@@ -462,7 +474,7 @@ internal sealed class ButtonCard : Panel, IHeightForWidth
 {
     private readonly Label _title = new() { AutoSize = false, Font = Theme.Bold, ForeColor = Theme.Text, UseMnemonic = false };
     private readonly Label _text = new() { AutoSize = false, Font = Theme.Base, ForeColor = Theme.Text, UseMnemonic = false };
-    public Button Button { get; } = new() { AutoSize = true, FlatStyle = FlatStyle.System };
+    public Button Button { get; } = new() { AutoSize = false, FlatStyle = FlatStyle.System };
 
     public ButtonCard(string title)
     {
@@ -483,9 +495,15 @@ internal sealed class ButtonCard : Panel, IHeightForWidth
         Parent?.PerformLayout();
     }
 
+    private Size ButtonSize()
+    {
+        var t = TextRenderer.MeasureText(Button.Text.Length > 0 ? Button.Text : "Einschalten", Button.Font);
+        return new Size(Math.Max(D(120), t.Width + D(32)), t.Height + D(14));
+    }
+
     public int HeightFor(int width)
     {
-        int bw = Button.PreferredSize.Width + D(24);
+        int bw = ButtonSize().Width + D(24);
         int tw = width - 2 * D(16) - bw;
         int th = TextRenderer.MeasureText(_text.Text, _text.Font, new Size(Math.Max(10, tw), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
         return D(14) + D(22) + th + D(16);
@@ -494,12 +512,13 @@ internal sealed class ButtonCard : Panel, IHeightForWidth
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        int bw = Button.PreferredSize.Width + D(8);
+        var bs = ButtonSize();
+        int bw = bs.Width;
         int tw = Width - 2 * D(16) - bw - D(16);
         _title.SetBounds(D(16), D(14), tw, D(22));
         int th = TextRenderer.MeasureText(_text.Text, _text.Font, new Size(Math.Max(10, tw), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
         _text.SetBounds(D(16), D(36), tw, th + D(4));
-        Button.SetBounds(Width - D(16) - bw, D(16), bw, Button.PreferredSize.Height + D(6));
+        Button.SetBounds(Width - D(16) - bw, D(14), bw, bs.Height);
     }
 
     protected override void OnPaint(PaintEventArgs e)

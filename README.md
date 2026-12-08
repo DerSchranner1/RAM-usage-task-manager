@@ -69,7 +69,7 @@ SmartScreen-Warnung auf „Weitere Informationen“ → „Trotzdem ausführen�
 - Virtuelle Maschinen mit RAM und Einstellung (statischer oder dynamischer Arbeitsspeicher, Min/Max).
 - Kernel-Pool nach Tag mit Zuwachs seit dem letzten echten Neustart, Zuwachs pro Tag und vermutetem
   Treiber (Tag-Suche in den Dateien aller geladenen Treiber, wie `findstr` in der Microsoft-Anleitung).
-- Alle geladenen Treiber mit Hersteller; Sicherheitssoftware (Sophos, CrowdStrike, Defender …) markiert.
+- Alle geladenen Treiber mit Hersteller; Sicherheitssoftware (Sophos, CrowdStrike, McAfee …) markiert.
 
 **Neustarts & Verlauf**
 - Wann wurde der PC zuletzt **richtig** neu gestartet? „Herunterfahren“ mit Schnellstart (Standard bei

@@ -293,6 +293,33 @@ public class PageMatrixTests
 
         Assert.Equal(5, (int)((PageAnalysis.MakeInfo(1, 2, 5) >> 57) & 7));
     }
+
+    [Fact]
+    public void FreePages_DoNotCountTowardsUse()
+    {
+        var c = new PageCounter();
+        c.Add((int)PageUse.ProcessPrivate, (int)PageList.Active);
+        c.Add((int)PageUse.ProcessPrivate, (int)PageList.Free);
+        c.Add((int)PageUse.ProcessPrivate, (int)PageList.Zeroed);
+        var u = c.ToUsage(4096, TimeSpan.Zero);
+        Assert.Equal(4096UL, u.RowTotal(PageUse.ProcessPrivate));
+    }
+}
+
+public class VendorTests
+{
+    [Theory]
+    [InlineData("Sophos Limited", "Sophos Endpoint Defense", "Sophos")]
+    [InlineData("CrowdStrike, Inc.", "CrowdStrike Falcon", "CrowdStrike")]
+    [InlineData("ESET", "ESET File System Filter", "ESET")]
+    [InlineData("Broadcom Inc", "MEGASAS RAID Controller Driver for Windows", null)]
+    [InlineData("Microsoft Corporation", "Reset driver", null)]
+    [InlineData("Amazon Inc.", "Elastic Network Adapter", null)]
+    public void SecurityVendors_WholeWordsOnly(string company, string description, string? expected)
+    {
+        var d = new DriverInfo("x", "x", @"C:\Windows\System32\drivers\x.sys", company, description);
+        Assert.Equal(expected, Vendors.Security(d));
+    }
 }
 
 public class ActionPlanTests

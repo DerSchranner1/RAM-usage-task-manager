@@ -64,7 +64,8 @@ internal sealed partial class MainForm
         double input = _history.Average(RamAnalyzer.RecentWindow, x => x.PagesInputPerSec);
         tiles.Add(new Tile("Bremst der RAM?",
             slow switch { Level.Gut => "Nein", Level.Hinweis => "Noch nicht", Level.Warnung => "Ja", _ => "Ja, stark" },
-            $"{Fmt.Bytes(s.Available)} verfügbar ({Fmt.Pct(s.AvailableFraction)}) · {Fmt.Num(double.IsNaN(input) ? 0 : input)} Seiten/s von der Platte nachgeladen",
+            $"{Fmt.Bytes(s.Available)} verfügbar ({Fmt.Pct(s.AvailableFraction)}) · {Fmt.Num(double.IsNaN(input) ? 0 : input)} Seiten/s von der Platte nachgeladen" +
+            (slow == Level.Gut && input >= 100 ? " (unkritisch: genug RAM frei, das ist normales Laden von Programmen)" : ""),
             slow, "paging"));
 
         // 2. Zusage
