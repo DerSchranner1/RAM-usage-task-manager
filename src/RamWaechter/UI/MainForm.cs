@@ -35,6 +35,20 @@ internal sealed partial class MainForm : Form
     private Verdict? _ramVerdict, _pagingVerdict;
     private UpgradeAdvice? _upgrade;
 
+    // Neustart-Überwachung, Kernel-Verlauf und „Was tun?“
+    private static readonly TimeSpan KernelLogInterval = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan TrendInterval = TimeSpan.FromSeconds(30);
+    private BootStatus _boot = BootStatus.Unknown;
+    private KernelTrend _trend = KernelTrend.Empty;
+    private ActionPlan _plan = ActionPlan.Empty;
+    private KernelHistoryData _kernelData = new();
+    private DateTime _lastKernelLog = DateTime.MinValue, _lastTrend = DateTime.MinValue;
+    private bool _kernelLogBusy;
+    private string? _kernelLogError;
+    private BackgroundTask.State? _taskState;
+    private string? _taskMessage;
+    private string _osText = "";
+
     private readonly TabControl _tabs = new() { Dock = DockStyle.Fill };
     private readonly TabPage _overviewTab = new("Übersicht");
     private readonly TabPage _appsTab = new("Apps");
@@ -58,9 +72,11 @@ internal sealed partial class MainForm : Form
         BuildOverview();
         BuildApps();
         BuildSystem();
+        BuildBoot();
+        BuildPages();
         BuildPaging();
         BuildHardware();
-        _tabs.TabPages.AddRange(new[] { _overviewTab, _appsTab, _systemTab, _pagingTab, _hardwareTab });
+        _tabs.TabPages.AddRange(new[] { _overviewTab, _appsTab, _systemTab, _bootTab, _pagesTab, _pagingTab, _hardwareTab });
         _tabs.Font = Theme.Bold;
         _tabs.Padding = new Point(D(14), D(6));
         _tabs.SelectedIndexChanged += (_, _) => RefreshVisibleTab();
@@ -132,6 +148,19 @@ internal sealed partial class MainForm : Form
             _insightCollector = new InsightCollector(_isAdmin, () => sqlSource.SqlInstances);
             _pagefile = await Task.Run(WmiCollector.ReadPagefile);
             _lastPagefile = DateTime.Now;
+            _ = Task.Run(() =>
+            {
+                string os = "";
+                try { os = BootCollector.OsText(); } catch (Exception) { }
+                BackgroundTask.RefreshCopy();
+                var state = SafeQueryTask();
+                BeginInvoke(() =>
+                {
+                    _osText = os;
+                    _taskState = state;
+                    RefreshVisibleTab();
+                });
+            });
         }
         catch (Exception ex)
         {
@@ -184,7 +213,8 @@ internal sealed partial class MainForm : Form
             _peaks.Add(_sys);
             _poolTracker.Add(ins.PoolTags, _sys.NonPagedPool, _sys.Time);
             _breakdown = Breakdown.Compute(_sys, _groups);
-            _causes = CauseAnalyzer.Analyze(_sys, _groups, _breakdown, _insights, _poolTracker);
+            UpdateRestartAndKernel(ins);
+            _causes = CauseAnalyzer.Analyze(_sys, _groups, _breakdown, _insights, _poolTracker, _boot, _trend);
             _ramVerdict = RamAnalyzer.Evaluate(_sys, _history, _groups);
             _pagingVerdict = PagingAnalyzer.Evaluate(_sys, _history, _pagefile, _groups);
             if (_hardware is not null)
@@ -198,6 +228,7 @@ internal sealed partial class MainForm : Form
                     Breakdown.Limitable(_groups));
                 _upgrade = UpgradeAdvisor.Advise(_hardware, profile);
             }
+            _plan = ActionPlanner.Build(_sys, RamAnalyzer.SlowLevel(_sys, _history), _causes, _boot, _pagefile, _upgrade);
 
             if (DateTime.Now - _lastSave > SaveInterval)
             {
@@ -223,8 +254,103 @@ internal sealed partial class MainForm : Form
     {
         string since = _history.Start is DateTime t ? Fmt.Duration(DateTime.Now - t) : "–";
         string admin = _isAdmin ? "als Administrator" : "ohne Adminrechte (was das ändert: siehe Übersicht)";
-        return $"Misst seit {since} alle 2 s · {snap.Processes.Count} Prozesse · {admin}";
+        string boot = _boot.LastFullBoot is null && _boot.SessionAge is null ? "" : $" · letzter echter Neustart {_boot.Value}";
+        if (_boot.NotRealRestarts >= 3) boot += $" ({_boot.NotRealRestarts}× nur Schnellstart/Ruhezustand)";
+        return $"Misst seit {since} alle 2 s · {snap.Processes.Count} Prozesse · {admin}{boot}";
     }
+
+    /// <summary>
+    /// Neustart-Status, Kernel-Verlauf auf der Platte (alle 10 min) und dessen Bewertung (alle 30 s).
+    /// Das Schreiben läuft im Hintergrund, damit das Fenster nie hängt.
+    /// </summary>
+    private void UpdateRestartAndKernel(Insights ins)
+    {
+        var now = DateTime.Now;
+        bool kernelHigh = _causes.Causes.Any(c => c.Kind == CauseKind.Kernel && c.Level >= Level.Hinweis);
+        if (ins.Boot.KernelStart is not null || ins.Boot.Events.Count > 0 || ins.Boot.EventError is not null)
+            _boot = BootAnalyzer.Analyze(ins.Boot, now, kernelHigh);
+
+        DateTime? session = ins.Boot.KernelStart;
+        if (session is null) return;
+
+        if (!_kernelLogBusy && ins.PoolTags.Count > 0 && now - _lastKernelLog >= KernelLogInterval)
+        {
+            _kernelLogBusy = true;
+            _lastKernelLog = now;
+            var tags = ins.PoolTags;
+            var owners = tags.Where(t => t.NonPaged + t.Paged >= 4UL << 20)
+                .Select(t => (t.Tag, Text: CauseAnalyzer.OwnerText(t.Tag, ins, out _)))
+                .Where(o => !o.Text.Contains("wird gesucht") && !o.Text.Contains("wird gelesen"))
+                .ToList();
+            var start = session.Value;
+            Task.Run(() =>
+            {
+                try
+                {
+                    var d = KernelLog.Update(d =>
+                    {
+                        bool changed = KernelHistory.Add(d, KernelLog.Measure(tags, d, start, background: false));
+                        foreach (var (tag, text) in owners)
+                        {
+                            if (!d.Owners.TryGetValue(tag, out var old) || old != text)
+                            {
+                                d.Owners[tag] = text;
+                                changed = true;
+                            }
+                        }
+                        return changed;
+                    });
+                    BeginInvoke(() =>
+                    {
+                        _kernelData = d;
+                        _kernelLogError = null;
+                        _kernelLogBusy = false;
+                        _lastTrend = DateTime.MinValue;
+                    });
+                }
+                catch (Exception ex)
+                {
+                    BeginInvoke(() =>
+                    {
+                        _kernelLogError = ex.Message;
+                        _kernelLogBusy = false;
+                    });
+                }
+            });
+        }
+
+        if (now - _lastTrend >= TrendInterval && ins.PoolTags.Count > 0)
+        {
+            _lastTrend = now;
+            _trend = KernelHistory.Analyze(_kernelData, session.Value, now, ins.PoolTags);
+        }
+    }
+
+    private static BackgroundTask.State SafeQueryTask()
+    {
+        try { return BackgroundTask.Query(); }
+        catch (Exception ex) { return new BackgroundTask.State(false, null, ex.Message); }
+    }
+
+    private IReadOnlyList<FactSection> BuildFacts() =>
+        _sys is null
+            ? Array.Empty<FactSection>()
+            : FactSheet.Build(new DiagnosisInput
+            {
+                System = _sys,
+                History = _history,
+                Pagefile = _pagefile,
+                Hardware = _hardware,
+                Upgrade = _upgrade,
+                Boot = _boot,
+                Insights = _insights,
+                Groups = _groups,
+                Trend = _trend,
+                BackgroundLogging = _taskState?.Exists ?? false,
+                ProcessCount = _groups.Sum(g => g.Processes.Count),
+                Os = _osText,
+                Version = typeof(MainForm).Assembly.GetName().Version?.ToString(3) ?? "",
+            });
 
     private void RefreshVisibleTab()
     {
@@ -233,6 +359,8 @@ internal sealed partial class MainForm : Form
         if (tab == _overviewTab) UpdateOverview();
         else if (tab == _appsTab) UpdateApps();
         else if (tab == _systemTab) UpdateSystem();
+        else if (tab == _bootTab) UpdateBoot();
+        else if (tab == _pagesTab) UpdatePages();
         else if (tab == _pagingTab) UpdatePaging();
         else if (tab == _hardwareTab) UpdateHardware();
     }
@@ -245,19 +373,51 @@ internal sealed partial class MainForm : Form
 
     private void ShowCause(Cause c)
     {
-        if (c.Kind is CauseKind.Kernel || (c.Kind is CauseKind.Unassigned && c.GroupKey is null))
+        if (c.Kind is CauseKind.Kernel)
         {
             _tabs.SelectedTab = _systemTab;
+            return;
+        }
+        if ((c.Kind is CauseKind.Unassigned && c.GroupKey is null) || c.Kind is CauseKind.Cache)
+        {
+            _tabs.SelectedTab = _pagesTab;
             return;
         }
         _tabs.SelectedTab = _appsTab;
         if (c.GroupKey is { } key && _groups.Any(g => g.Key == key)) SelectApp(key);
     }
 
+    private void ShowAction(ActionItem a)
+    {
+        if (a.GroupKey is { } key && _groups.Any(g => g.Key == key))
+        {
+            _tabs.SelectedTab = _appsTab;
+            SelectApp(key);
+            return;
+        }
+        if (a.Target is { } t) Navigate(t);
+    }
+
+    private void Navigate(string target)
+    {
+        var tab = target switch
+        {
+            "apps" => _appsTab,
+            "drivers" => _systemTab,
+            "boot" => _bootTab,
+            "pages" => _pagesTab,
+            "paging" => _pagingTab,
+            "hardware" => _hardwareTab,
+            _ => _overviewTab,
+        };
+        _tabs.SelectedTab = tab;
+    }
+
     private string? BuildReport() =>
         _sys is null || _ramVerdict is null || _pagingVerdict is null
             ? null
-            : ReportBuilder.Build(_sys, _ramVerdict, _pagingVerdict, _breakdown, _groups, _hardware, _upgrade, _pagefile, _causes);
+            : ReportBuilder.Build(_sys, _ramVerdict, _pagingVerdict, _breakdown, _groups, _hardware, _upgrade, _pagefile, _causes,
+                _boot, _plan, BuildFacts(), _trend);
 
     private void CopyReport()
     {

@@ -26,6 +26,7 @@ public static class ConfigAnnotator
                 g.Settings.Add($"Java-Obergrenze von {j.Process}: -Xmx {Fmt.Bytes(j.Xmx)} (aus {j.Source}).");
             if (jvm.Count > 0 && g.LimitLabel is null)
                 g.LimitLabel = "Xmx " + string.Join(" / ", jvm.Select(j => Fmt.Bytes(j.Xmx)).Distinct());
+            g.Norm = AppNorms.Evaluate(g, totalRam, ins);
         }
     }
 

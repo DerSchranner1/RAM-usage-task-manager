@@ -14,7 +14,11 @@ public static class ReportBuilder
         MemoryHardware? hw,
         UpgradeAdvice? upgrade,
         PagefileInfo pf,
-        CauseReport? causes = null)
+        CauseReport? causes = null,
+        BootStatus? boot = null,
+        ActionPlan? plan = null,
+        IReadOnlyList<FactSection>? facts = null,
+        KernelTrend? trend = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"RamWächter-Bericht vom {s.Time.ToString("dd.MM.yyyy HH:mm", Fmt.De)}");
@@ -25,9 +29,39 @@ public static class ReportBuilder
         foreach (var r in ram.Reasons) sb.AppendLine("  - " + r);
         sb.AppendLine();
 
+        if (plan is not null && plan.Items.Count > 0)
+        {
+            sb.AppendLine("Was tun?");
+            foreach (var (owner, title) in new[] { (ActionOwner.Self, "Das kannst du tun"), (ActionOwner.Others, "Nur IT / Hersteller"), (ActionOwner.Fine, "Ist normal, nichts tun") })
+            {
+                var items = plan.Of(owner).ToList();
+                if (items.Count == 0) continue;
+                sb.AppendLine("  " + title + ":");
+                foreach (var i in items)
+                    sb.AppendLine($"    - {i.Title}: {i.Detail}" + (i.Effect.Length > 0 ? $" [{i.Effect}]" : ""));
+            }
+            sb.AppendLine();
+        }
+
+        if (boot is not null)
+        {
+            sb.AppendLine("Neustart: " + boot.Headline);
+            foreach (var f in boot.Facts) sb.AppendLine("  - " + f);
+            sb.AppendLine();
+        }
+
         if (causes is not null && causes.Causes.Count > 0)
         {
             sb.Append(causes.ToText());
+            sb.AppendLine();
+        }
+
+        if (trend is not null && trend.Tags.Count > 0)
+        {
+            sb.AppendLine($"Kernel-Verlauf ({trend.PointsTotal} Messungen, {trend.Sessions.Count} Windows-Sitzung(en))");
+            foreach (var t in trend.Tags.Take(8)) sb.AppendLine($"  {t.Tag}: {Fmt.Bytes(t.Now)}, {t.Verdict}");
+            foreach (var se in trend.Sessions.TakeLast(5))
+                sb.AppendLine($"  Sitzung ab {Fmt.Date(se.Start)}: {se.Points} Messungen bis {Fmt.Date(se.LastPoint)}, nicht auslagerbar max. {Fmt.Bytes(se.MaxNonPaged)}");
             sb.AppendLine();
         }
 
@@ -70,6 +104,14 @@ public static class ReportBuilder
             foreach (var r in upgrade.Reasons) sb.AppendLine("  - " + r);
             foreach (var o in upgrade.Options) sb.AppendLine("  > " + o);
             foreach (var c in upgrade.Caveats) sb.AppendLine("  ! " + c);
+        }
+
+        if (facts is not null && facts.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("Steckbrief (alle Zahlen)");
+            sb.AppendLine(new string('-', 50));
+            sb.Append(FactSheet.ToText(facts));
         }
         return sb.ToString();
     }

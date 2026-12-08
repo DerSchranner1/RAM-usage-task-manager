@@ -30,6 +30,7 @@ internal sealed partial class MainForm
         ("App", 270, HorizontalAlignment.Left),
         ("Art", 170, HorizontalAlignment.Left),
         ("RAM", 90, HorizontalAlignment.Right),
+        ("Normal?", 190, HorizontalAlignment.Left),
         ("davon unsichtbar", 115, HorizontalAlignment.Right),
         ("Prozesse", 70, HorizontalAlignment.Right),
         ("Zugesagt", 90, HorizontalAlignment.Right),
@@ -52,6 +53,8 @@ internal sealed partial class MainForm
                 _sortColumn = e.Column;
                 _sortDescending = e.Column >= 2;
             }
+            foreach (ColumnHeader c in _appList.Columns)
+                c.Text = AppColumns[c.Index].Title + (c.Index == _sortColumn ? (_sortDescending ? "  ▼" : "  ▲") : "");
             SortApps();
         };
         _appList.SelectedIndexChanged += (_, _) => UpdateAppDetail(force: true);
@@ -64,7 +67,8 @@ internal sealed partial class MainForm
             BackColor = Theme.Card,
             ForeColor = Theme.Muted,
             UseMnemonic = false,
-            Text = "Gelb = reserviert RAM absichtlich (lässt sich begrenzen) · Lila = virtuelle Maschine · Rot = wächst stetig (möglicher Leak). Zeile anklicken für Erklärung und Tipps.\n" +
+            Text = "Gelb = reserviert RAM absichtlich (lässt sich begrenzen) · Lila = virtuelle Maschine · Rot = wächst stetig (möglicher Leak). Zeile anklicken für Erklärung und Tipps. Spaltenkopf anklicken = sortieren.\n" +
+                   "Normal? = Vergleich mit dem üblichen Bedarf dieses Programms (angepasst an Tabs, Einstellungen, RAM-Größe). ✓ normal · ↑ etwas mehr · ⚠ deutlich mehr · leer = keine Vergleichswerte.\n" +
                    "RAM = privater Arbeitsspeicher aller Prozesse der App + RAM, den der Task-Manager nicht zeigt (VM-Gast, gesperrte SQL-Seiten). Limit = gelesene Einstellung (SQL Server, WSL, Docker, Rider …).\n" +
                    "Zugesagt = reservierter privater Speicher · Nicht im RAM = davon ausgelagert, komprimiert oder nie benutzt.",
         };
@@ -108,6 +112,7 @@ internal sealed partial class MainForm
         g.Name,
         g.Known?.KindLabel ?? "",
         Fmt.Bytes(g.TotalRam),
+        NormCell(g.Norm),
         g.HiddenBytes > 0 ? Fmt.Bytes(g.HiddenBytes) : "",
         g.Processes.Count.ToString(Fmt.De),
         Fmt.Bytes(g.PrivateBytes),
@@ -117,6 +122,17 @@ internal sealed partial class MainForm
         g.LimitLabel ?? "",
         Hint(g),
     };
+
+    private static string NormCell(NormResult n) => n.Verdict switch
+    {
+        NormVerdict.Normal => $"✓ normal (bis {Fmt.Bytes(n.Range!.High)})",
+        NormVerdict.Above => $"↑ etwas mehr (üblich bis {Fmt.Bytes(n.Range!.High)})",
+        NormVerdict.FarAbove => $"⚠ deutlich mehr (üblich bis {Fmt.Bytes(n.Range!.High)})",
+        _ => "",
+    };
+
+    /// <summary>Sortierschlüssel für „Normal?“: Verhältnis zum üblichen Höchstwert, unbekannt ganz unten.</summary>
+    private static double NormRatio(AppGroup g) => g.Norm.Range is { High: > 0 } r ? (double)g.TotalRam / r.High : -1;
 
     private void UpdateApps()
     {
@@ -195,13 +211,14 @@ internal sealed partial class MainForm
                 0 => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase),
                 1 => string.Compare(a.Known?.KindLabel, b.Known?.KindLabel, StringComparison.CurrentCultureIgnoreCase),
                 2 => a.TotalRam.CompareTo(b.TotalRam),
-                3 => a.HiddenBytes.CompareTo(b.HiddenBytes),
-                4 => a.Processes.Count.CompareTo(b.Processes.Count),
-                5 => a.PrivateBytes.CompareTo(b.PrivateBytes),
-                6 => a.NotResident.CompareTo(b.NotResident),
-                7 => a.HardFaultsPerSec.CompareTo(b.HardFaultsPerSec),
-                8 => a.GrowthMbPerMin.CompareTo(b.GrowthMbPerMin),
-                9 => string.Compare(a.LimitLabel, b.LimitLabel, StringComparison.CurrentCultureIgnoreCase),
+                3 => NormRatio(a).CompareTo(NormRatio(b)),
+                4 => a.HiddenBytes.CompareTo(b.HiddenBytes),
+                5 => a.Processes.Count.CompareTo(b.Processes.Count),
+                6 => a.PrivateBytes.CompareTo(b.PrivateBytes),
+                7 => a.NotResident.CompareTo(b.NotResident),
+                8 => a.HardFaultsPerSec.CompareTo(b.HardFaultsPerSec),
+                9 => a.GrowthMbPerMin.CompareTo(b.GrowthMbPerMin),
+                10 => string.Compare(a.LimitLabel, b.LimitLabel, StringComparison.CurrentCultureIgnoreCase),
                 _ => string.Compare(Hint(a), Hint(b), StringComparison.CurrentCultureIgnoreCase),
             };
             if (c == 0) c = a.TotalRam.CompareTo(b.TotalRam);
@@ -261,6 +278,26 @@ internal sealed partial class MainForm
         line += $"  ·  Zugesagt: {Fmt.Bytes(g.PrivateBytes)}  ·  Nicht im RAM: {Fmt.Bytes(g.NotResident)}  ·  {g.Processes.Count} Prozess(e)";
         if (g.Known is { KindLabel.Length: > 0 } k) line += $"  ·  {k.KindLabel}";
         p.Add((line + "\n", Theme.Base, Theme.Muted));
+
+        if (g.Norm.Verdict != NormVerdict.Unknown || g.Norm.Text.Length > 0)
+        {
+            var color = g.Norm.Verdict switch
+            {
+                NormVerdict.FarAbove => Theme.LevelColor(Level.Warnung),
+                NormVerdict.Above => Theme.LevelColor(Level.Hinweis),
+                NormVerdict.Normal => Theme.LevelColor(Level.Gut),
+                _ => Theme.Muted,
+            };
+            p.Add(("\nIst so viel normal?\n", Theme.Bold, color));
+            T(g.Norm.Verdict switch
+            {
+                NormVerdict.Normal => $"Ja. {Fmt.Bytes(g.TotalRam)} ist {g.Norm.Text}.",
+                NormVerdict.Above => $"Etwas mehr als üblich, aber unkritisch: {Fmt.Bytes(g.TotalRam)}, {g.Norm.Text[(g.Norm.Text.IndexOf('(') + 1)..].TrimEnd(')')}.",
+                NormVerdict.FarAbove => $"Nein, deutlich mehr als üblich: {Fmt.Bytes(g.TotalRam)}, {g.Norm.Text[(g.Norm.Text.IndexOf('(') + 1)..].TrimEnd(')')}. " +
+                                        "Häufige Gründe: sehr viele offene Fenster/Tabs, große Projekte, ein Speicherleck (Spalte „Trend“) oder eine fehlende Grenze.",
+                _ => char.ToUpper(g.Norm.Text[0]) + g.Norm.Text[1..] + ".",
+            });
+        }
 
         if (g.Settings.Count > 0)
         {

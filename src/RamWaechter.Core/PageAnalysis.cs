@@ -65,7 +65,7 @@ public static class PageAnalysis
             BinaryPrimitives.WriteUInt64LittleEndian(buf[(RequestHeaderSize + i * IdentitySize + 8)..], basePfn + (ulong)i);
     }
 
-    /// <summary>Zählt die Antwort aus: Bits 0–3 = Verwendung, Bits 4–6 = Liste.</summary>
+    /// <summary>Zählt die Antwort aus: Bits 0–3 = Verwendung, Bits 4–6 = Liste, Bits 57–59 = Priorität.</summary>
     public static void Accumulate(ReadOnlySpan<byte> buf, int pages, PageCounter counter)
     {
         for (int i = 0; i < pages; i++)
@@ -73,19 +73,28 @@ public static class PageAnalysis
             ulong info = BinaryPrimitives.ReadUInt64LittleEndian(buf[(RequestHeaderSize + i * IdentitySize)..]);
             int use = (int)(info & 0xF);
             int list = (int)((info >> 4) & 0x7);
-            counter.Add(use, list);
+            int prio = (int)((info >> 57) & 0x7);
+            counter.Add(use, list, prio);
         }
     }
+
+    /// <summary>Baut das Info-Feld einer Seite (für Tests).</summary>
+    public static ulong MakeInfo(int use, int list, int priority = 0) =>
+        (ulong)(uint)(use & 0xF) | ((ulong)(uint)(list & 7) << 4) | ((ulong)(uint)(priority & 7) << 57);
 }
 
 public sealed class PageCounter
 {
     private readonly ulong[] _active = new ulong[13];
+    private readonly ulong[] _matrix = new ulong[13 * 8];
+    private readonly ulong[] _standbyPrio = new ulong[8];
     public ulong Standby, Modified, Free, Total;
 
-    public void Add(int use, int list)
+    public void Add(int use, int list, int priority = 0)
     {
         Total++;
+        _matrix[Math.Min(use, 12) * 8 + (list & 7)]++;
+        if (list == 2) _standbyPrio[priority & 7]++;
         switch (list)
         {
             case 0 or 1: Free++; break;               // genullt, frei
@@ -101,6 +110,10 @@ public sealed class PageCounter
         var d = new Dictionary<PageUse, ulong>();
         for (int i = 0; i < _active.Length; i++)
             if (_active[i] > 0) d[(PageUse)i] = _active[i] * pageSize;
-        return new PageUsage(d, Standby * pageSize, Modified * pageSize, Free * pageSize, Total, duration);
+        return new PageUsage(d, Standby * pageSize, Modified * pageSize, Free * pageSize, Total, duration)
+        {
+            Matrix = _matrix.Select(v => v * pageSize).ToArray(),
+            StandbyPriority = _standbyPrio.Select(v => v * pageSize).ToArray(),
+        };
     }
 }

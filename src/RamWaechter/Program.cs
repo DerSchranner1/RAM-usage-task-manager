@@ -10,10 +10,24 @@ internal static class Program
     /// <summary>
     /// Normal: Fenster öffnen. <c>--selftest &lt;ordner&gt;</c>: einige Runden messen, Bericht und
     /// Bilder aller Tabs speichern und beenden (für den Build auf einem Windows-Runner).
+    /// <c>--log</c>: eine Messung des Kernel-Speichers ohne Fenster (geplante Aufgabe).
     /// </summary>
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length >= 1 && args[0] == "--log")
+        {
+            try
+            {
+                return Collect.KernelLog.RunBackground();
+            }
+            catch (Exception ex)
+            {
+                LogError(ex, null);
+                return 1;
+            }
+        }
+
         string? selfTestDir = args.Length >= 1 && args[0] == "--selftest"
             ? Path.GetFullPath(args.Length >= 2 ? args[1] : "selftest")
             : null;

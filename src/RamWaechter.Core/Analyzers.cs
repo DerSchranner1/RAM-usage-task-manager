@@ -18,30 +18,16 @@ public static class RamAnalyzer
 
         // Bremsen kommt nur von RAM-Mangel mit Nachladen. Eine hohe Zusage (Commit) bremst nicht,
         // riskiert aber Abstürze; sie wird getrennt bewertet und benannt.
-        Level slow;
-        string slowHead;
-        if ((avail < 0.05 && input > 300) || (avail < 0.10 && paging.StallFraction > 0.25))
+        Level slow = SlowLevel(s, history);
+        string slowHead = slow switch
         {
-            slow = Level.Kritisch;
-            slowHead = "Ja, stark. Der RAM ist voll, und Windows lagert ständig aus.";
-        }
-        else if ((avail < 0.10 && input > 100) || (avail < 0.15 && paging.StallFraction > 0.10))
-        {
-            slow = Level.Warnung;
-            slowHead = "Ja, spürbar. Der RAM wird knapp.";
-        }
-        else if (avail < 0.15)
-        {
-            slow = Level.Hinweis;
-            slowHead = "Noch nicht, aber es wird eng.";
-        }
-        else
-        {
-            slow = Level.Gut;
-            slowHead = "Nein. Der RAM bremst gerade nicht.";
-        }
+            Level.Kritisch => "Ja, stark. Der RAM ist voll, und Windows lagert ständig aus.",
+            Level.Warnung => "Ja, spürbar. Der RAM wird knapp.",
+            Level.Hinweis => "Noch nicht, aber es wird eng.",
+            _ => "Nein. Der RAM bremst gerade nicht.",
+        };
 
-        Level commitLevel = commit > 0.95 ? Level.Kritisch : commit > 0.90 ? Level.Warnung : commit > 0.80 ? Level.Hinweis : Level.Gut;
+        Level commitLevel = CommitLevel(s);
         level = (Level)Math.Max((int)slow, (int)commitLevel);
         if (commitLevel <= slow) headline = slowHead;
         else if (slow == Level.Gut)
@@ -86,6 +72,22 @@ public static class RamAnalyzer
     }
 
     private static double Nz(double v) => double.IsNaN(v) ? 0 : v;
+
+    /// <summary>Bremst der RAM? Nur wenig verfügbarer RAM zusammen mit Nachladen von der Platte bremst.</summary>
+    public static Level SlowLevel(SystemSample s, History history)
+    {
+        double avail = s.AvailableFraction;
+        double input = Nz(history.Average(RecentWindow, x => x.PagesInputPerSec));
+        var paging = PagingAnalyzer.EstimateStall(history);
+        if ((avail < 0.05 && input > 300) || (avail < 0.10 && paging.StallFraction > 0.25)) return Level.Kritisch;
+        if ((avail < 0.10 && input > 100) || (avail < 0.15 && paging.StallFraction > 0.10)) return Level.Warnung;
+        if (avail < 0.15) return Level.Hinweis;
+        return Level.Gut;
+    }
+
+    /// <summary>Absturzrisiko durch die Zusagegrenze (RAM + Auslagerungsdatei).</summary>
+    public static Level CommitLevel(SystemSample s) =>
+        s.CommitFraction > 0.95 ? Level.Kritisch : s.CommitFraction > 0.90 ? Level.Warnung : s.CommitFraction > 0.80 ? Level.Hinweis : Level.Gut;
 }
 
 public sealed record StallEstimate(double StallFraction, double ReadsPerSec, double LatencySeconds, bool LatencyMeasured)

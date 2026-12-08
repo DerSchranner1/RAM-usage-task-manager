@@ -32,6 +32,8 @@ internal sealed class InsightCollector
     private readonly Job<List<SqlConfig>> _sql;
     private readonly Job<ConfigFiles> _config;
     private readonly Job<PageUsage>? _pages;
+    private readonly Job<BootInfo> _boot;
+    private readonly Job<WorkingSetScan> _workingSets;
 
     private sealed record ConfigFiles(WslSettings Wsl, DockerSettings? Docker, List<JvmLimit> Jvm);
 
@@ -48,6 +50,8 @@ internal sealed class InsightCollector
         _sql = new(TimeSpan.FromMinutes(2), () => SqlProbe.Read(_sqlInstances()));
         _config = new(TimeSpan.FromSeconds(60), ReadConfigFiles);
         if (isAdmin) _pages = new(TimeSpan.FromSeconds(60), KernelInfo.ScanPages);
+        _boot = new(TimeSpan.FromMinutes(5), BootCollector.Read);
+        _workingSets = new(TimeSpan.FromMinutes(5), () => WorkingSetScanner.Scan(_procs, _isAdmin));
     }
 
     private bool SqlRunning => _procs.Any(p => p.Name.Equals("sqlservr", StringComparison.OrdinalIgnoreCase));
@@ -64,6 +68,8 @@ internal sealed class InsightCollector
         _config.Poll();
         _vmConnect.Poll();
         _pages?.Poll();
+        _boot.Poll();
+        if (_procs.Count > 0) _workingSets.Poll();
         if (HyperVActive) _hyperV.Poll();
         if (SqlRunning) _sql.Poll();
         if (_pool.Value is not null) _drivers.Poll();
@@ -73,7 +79,7 @@ internal sealed class InsightCollector
     /// <summary>Alle Erstabfragen sind fertig (für den Selbsttest).</summary>
     public bool FirstRoundDone =>
         _pool.Done && _services.Done && _config.Done && _vmConnect.Done &&
-        (_pages?.Done ?? true) &&
+        (_pages?.Done ?? true) && _boot.Done && _workingSets.Done &&
         (!HyperVActive || _hyperV.Done) &&
         (!SqlRunning || _sql.Done) &&
         (_pool.Value is null || _drivers.Done) &&
@@ -96,6 +102,7 @@ internal sealed class InsightCollector
                 PoolError = _pool.Value is null ? _pool.Error : null,
                 TagOwners = new Dictionary<string, IReadOnlyList<DriverInfo>>(_owners),
                 DriverCount = _drivers.Value?.Count ?? 0,
+                Drivers = (IReadOnlyList<DriverInfo>?)_drivers.Value ?? Array.Empty<DriverInfo>(),
                 HyperV = new HyperVStatus
                 {
                     WorkerProcesses = procs.Count(p => p.Name.Equals("vmwp", StringComparison.OrdinalIgnoreCase)),
@@ -111,6 +118,9 @@ internal sealed class InsightCollector
                 Services = _services.Value ?? new Dictionary<int, IReadOnlyList<ServiceInfo>>(),
                 Pages = _pages?.Value,
                 PagesError = _isAdmin ? _pages?.Error : "nur als Administrator",
+                WorkingSets = _workingSets.Value,
+                WorkingSetsError = _workingSets.Error,
+                Boot = _boot.Value ?? BootInfo.Empty,
             };
         }
     }
@@ -336,6 +346,24 @@ internal sealed class InsightCollector
                 sb.AppendLine($"  {PageUsage.Label(use)}: {Fmt.Bytes(bytes)}");
         }
         else sb.AppendLine($"Seiten-Analyse: {ins.PagesError ?? "läuft noch"}");
+        if (ins.WorkingSets is { } ws)
+        {
+            sb.AppendLine($"Arbeitssätze: {ws.Scanned} von {ws.Total} Prozessen in {ws.Duration.TotalSeconds:0.0} s, Dateien eindeutig {Fmt.Bytes(ws.UniqueFileBytes)}, gemeinsam ohne Datei {Fmt.Bytes(ws.SharedAnonBytes)}");
+            foreach (var f in ws.Files.Take(8)) sb.AppendLine($"  {Fmt.Bytes(f.Bytes),8}  {f.Processes,3} Proz.  {f.Path}");
+        }
+        else sb.AppendLine($"Arbeitssätze: {_workingSets.Error ?? "läuft noch"}");
+        var b = ins.Boot;
+        sb.AppendLine($"Boot: Kernstart {(b.KernelStart is DateTime k ? Fmt.Date(k) : "?")}, Schnellstart {b.FastStartupEnabled?.ToString() ?? "?"}, Update wartet {b.UpdateRestartPending}, Domäne {b.DomainJoined}, " +
+                      $"Protokoll ab {(b.LogStart is DateTime l ? Fmt.Date(l) : "?")}, {b.Events.Count} Ereignisse" + (b.EventError is { } ee ? $", Fehler: {ee}" : "") + $", Dauer {_boot.LastDuration.TotalSeconds:0.0} s");
+        foreach (var e in b.Events.TakeLast(12)) sb.AppendLine($"  {Fmt.Date(e.Time)}  {e.Kind}  {e.Detail}");
+        try
+        {
+            var wmi = Wmi.Query(@"root\CIMV2", "SELECT LastBootUpTime FROM Win32_OperatingSystem").FirstOrDefault();
+            if (wmi is not null) sb.AppendLine($"  WMI LastBootUpTime: {ManagementDateTimeConverter.ToDateTime(Wmi.S(wmi, "LastBootUpTime")):dd.MM.yyyy HH:mm:ss}");
+        }
+        catch (Exception)
+        {
+        }
         return sb.ToString();
     }
 }

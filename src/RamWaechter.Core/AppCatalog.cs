@@ -291,7 +291,7 @@ public static class AppCatalog
             "Zusammen meist 200–600 MB.",
             new[]
             {
-                "Hat „System“ deutlich über 1 GB, ist meist ein Treiber schuld. RAMMap oder poolmon (Windows Driver Kit) zeigen, welcher Treiber Pool-Speicher belegt.",
+                "Hat „System“ deutlich über 1 GB, ist meist ein Treiber schuld. Der Tab „Treiber & VMs“ zeigt, welcher Treiber Pool-Speicher belegt.",
             }),
 
         new("svchost", "Windows-Dienste (svchost)", AppKind.System, new[] { "svchost" },

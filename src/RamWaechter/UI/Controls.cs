@@ -484,6 +484,12 @@ internal sealed class CauseList : CardControl
 
     public CauseReport Report => _report;
 
+    /// <summary>„Zuerst prüfen“-Liste zeigen (in der Übersicht übernimmt das die Karte „Was tun?“).</summary>
+    public bool ShowChecks { get; set; } = true;
+
+    /// <summary>Unauffällige Ursachen nur als eine Zeile zeigen.</summary>
+    public bool CompactNormal { get; set; }
+
     public void Set(CauseReport report)
     {
         _report = report;
@@ -517,7 +523,7 @@ internal sealed class CauseList : CardControl
         T(_report.Headline, Theme.Value, Theme.LevelColor(_report.Level), pad, w);
         y += D(8);
 
-        if (_report.Checks.Count > 0)
+        if (ShowChecks && _report.Checks.Count > 0)
         {
             T("Zuerst prüfen:", Theme.Bold, Theme.Text, pad, w);
             y += D(2);
@@ -545,6 +551,38 @@ internal sealed class CauseList : CardControl
             bool flagged = c.Level >= Level.Hinweis;
             Color levelColor = Theme.LevelColor(c.Level);
             int stripe = D(4), x = pad + stripe + D(10), iw = w - stripe - D(20), valueW = D(100);
+
+            if (CompactNormal && !flagged)
+            {
+                // Eine Zeile: Titel · Bewertung · Größe, darunter der Balken.
+                y += D(6);
+                string tag = "✓ " + c.Tag;
+                int tagW = Math.Min(iw / 2, TextRenderer.MeasureText(tag, Theme.Small, Size.Empty, TextFormatFlags.NoPrefix).Width + D(8));
+                if (g is not null)
+                {
+                    var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+                    TextRenderer.DrawText(g, c.Title, Theme.Base, new Rectangle(x, y, iw - valueW - tagW - D(8), D(20)), Theme.Text, flags);
+                    TextRenderer.DrawText(g, tag, Theme.Small, new Rectangle(x + iw - valueW - tagW, y + D(2), tagW, D(18)),
+                        c.IsConsequence ? Theme.Muted : Theme.LevelColor(Level.Gut), flags | TextFormatFlags.Right);
+                    TextRenderer.DrawText(g, Fmt.Bytes(c.Bytes), Theme.Bold, new Rectangle(x + iw - valueW, y, valueW, D(20)), Theme.Text, TextFormatFlags.Right | TextFormatFlags.NoPrefix);
+                    using var bg = new SolidBrush(Theme.Grid);
+                    using var fg = new SolidBrush(c.IsConsequence ? ConsequenceBar : NormalBar);
+                    g.FillRectangle(bg, x, y + D(22), iw, D(4));
+                    g.FillRectangle(fg, x, y + D(22), Math.Max(2, (int)((double)c.Bytes / max * iw)), D(4));
+                }
+                y += D(32);
+                var crect = new Rectangle(pad, top, w, y - top);
+                if (g is not null)
+                {
+                    using (var sb = new SolidBrush(c.IsConsequence ? ConsequenceBar : NormalBar))
+                        g.FillRectangle(sb, crect.X, crect.Y, stripe, crect.Height);
+                    using var pen = new Pen(Theme.Border);
+                    g.DrawLine(pen, crect.X, crect.Bottom, crect.Right, crect.Bottom);
+                    _hits.Add((crect, c));
+                }
+                y += D(2);
+                continue;
+            }
             y += D(8);
 
             // Titel und Größe
@@ -565,6 +603,11 @@ internal sealed class CauseList : CardControl
             y += D(10);
 
             T(c.Tag, Theme.Bold, flagged ? levelColor : c.IsConsequence ? Theme.Muted : Theme.LevelColor(Level.Gut), x, iw);
+            if (c.Norm?.Range is { } range)
+            {
+                y += D(4);
+                y += NormBar(g, range, c.Bytes, x, y, Math.Min(iw, D(520)));
+            }
             if (c.What is { Length: > 0 } what)
             {
                 y += D(2);
@@ -609,6 +652,34 @@ internal sealed class CauseList : CardControl
         return y + pad;
     }
 
+    /// <summary>
+    /// Kleiner Balken „Ist das normal?“: grüner Bereich = üblich, Strich = jetzt. Liefert die Höhe.
+    /// </summary>
+    private int NormBar(Graphics? g, NormRange range, ulong now, int x, int y, int width)
+    {
+        int h = D(34);
+        if (g is null) return h;
+        double scale = Math.Max(now, range.High) * 1.25;
+        if (scale <= 0) return h;
+        int X(double v) => x + (int)Math.Round(Math.Min(1, v / scale) * width);
+        int barY = y + D(16);
+        using (var track = new SolidBrush(Theme.Grid)) g.FillRectangle(track, x, barY, width, D(8));
+        using (var ok = new SolidBrush(Color.FromArgb(187, 247, 208))) g.FillRectangle(ok, X(range.Low), barY, Math.Max(2, X(range.High) - X(range.Low)), D(8));
+        var color = now <= range.High ? Theme.LevelColor(Level.Gut) : now <= range.High * 1.5 ? Theme.LevelColor(Level.Hinweis) : Theme.LevelColor(Level.Warnung);
+        int nx = X(now);
+        using (var marker = new SolidBrush(color)) g.FillRectangle(marker, nx - D(2), barY - D(4), D(4), D(16));
+        var flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        TextRenderer.DrawText(g, $"üblich {Fmt.Bytes(range.Low)}–{Fmt.Bytes(range.High)}", Theme.Small, new Point(X(range.Low), y), Theme.Muted, flags);
+        string label = "jetzt " + Fmt.Bytes(now);
+        int lw = TextRenderer.MeasureText(label, Theme.SmallBold, Size.Empty, flags).Width;
+        int lx = Math.Clamp(nx - lw / 2, x, x + width - lw);
+        int usualRight = X(range.Low) + TextRenderer.MeasureText($"üblich {Fmt.Bytes(range.Low)}–{Fmt.Bytes(range.High)}", Theme.Small, Size.Empty, flags).Width;
+        if (lx < usualRight + D(8)) lx = Math.Max(lx, usualRight + D(8));
+        if (lx + lw <= x + width + D(120))
+            TextRenderer.DrawText(g, label, Theme.SmallBold, new Point(lx, y), color, flags);
+        return h;
+    }
+
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
@@ -620,9 +691,13 @@ internal sealed class CauseList : CardControl
 
 internal static class ListViewExt
 {
-    /// <summary>Aktualisiert Zeilen an Ort und Stelle (kein Springen der Auswahl oder Scrollposition).</summary>
+    /// <summary>
+    /// Aktualisiert Zeilen an Ort und Stelle (kein Springen der Auswahl oder Scrollposition).
+    /// Ist die Liste per Spaltenklick sortiert, bleibt diese Sortierung erhalten.
+    /// </summary>
     public static void Fill(this ListView lv, IReadOnlyList<(string Key, string[] Cells)> rows, Func<string, Color>? back = null)
     {
+        bool sorted = lv.ListViewItemSorter is not null;
         lv.BeginUpdate();
         try
         {
@@ -636,16 +711,19 @@ internal static class ListViewExt
                 if (item is null)
                 {
                     item = new ListViewItem(cells) { Name = key };
-                    lv.Items.Insert(Math.Min(idx, lv.Items.Count), item);
+                    if (sorted) lv.Items.Add(item);
+                    else lv.Items.Insert(Math.Min(idx, lv.Items.Count), item);
                 }
                 else
                 {
                     for (int c = 0; c < cells.Length && c < item.SubItems.Count; c++)
                         if (item.SubItems[c].Text != cells[c]) item.SubItems[c].Text = cells[c];
-                    if (item.Index != idx)
+                    if (!sorted && item.Index != idx)
                     {
+                        bool selected = item.Selected;
                         lv.Items.Remove(item);
                         lv.Items.Insert(Math.Min(idx, lv.Items.Count), item);
+                        item.Selected = selected;
                     }
                 }
                 if (back is not null)
@@ -654,11 +732,59 @@ internal static class ListViewExt
                     if (item.BackColor != color) item.BackColor = color;
                 }
             }
+            if (sorted) lv.Sort();
         }
         finally
         {
             lv.EndUpdate();
         }
+    }
+}
+
+/// <summary>
+/// Vergleicht Zellen so, wie man es erwartet: „1,2 GB“ &gt; „900 MB“, Zahlen numerisch, Datumsangaben zeitlich,
+/// leere Zellen immer unten.
+/// </summary>
+internal sealed class SmartComparer : System.Collections.IComparer
+{
+    private readonly int _col;
+    private readonly bool _desc;
+
+    public SmartComparer(int col, bool desc)
+    {
+        _col = col;
+        _desc = desc;
+    }
+
+    public int Compare(object? x, object? y)
+    {
+        string a = Cell(x), b = Cell(y);
+        bool ea = a.Length == 0, eb = b.Length == 0;
+        if (ea || eb) return ea == eb ? 0 : ea ? 1 : -1;
+        int c;
+        var ka = Key(a);
+        var kb = Key(b);
+        if (ka is double da && kb is double db) c = da.CompareTo(db);
+        else c = string.Compare(a, b, StringComparison.CurrentCultureIgnoreCase);
+        return _desc ? -c : c;
+    }
+
+    private string Cell(object? o) => o is ListViewItem i && _col < i.SubItems.Count ? i.SubItems[_col].Text.Trim() : "";
+
+    private static readonly System.Text.RegularExpressions.Regex Number =
+        new(@"^(?<sign>[+\-−])?(?<num>\d[\d.]*(?:,\d+)?)\s*(?<unit>B|KB|MB|GB|TB|%)?", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>Zahl (Bytes in Bytes umgerechnet) oder Zeitpunkt in Ticks; sonst null.</summary>
+    public static double? Key(string text)
+    {
+        if (DateTime.TryParseExact(text.Length >= 16 ? text[..16] : text, new[] { "dd.MM.yyyy HH:mm", "dd.MM.yyyy" }, Fmt.De, System.Globalization.DateTimeStyles.None, out var t))
+            return t.Ticks;
+        var m = Number.Match(text);
+        if (!m.Success) return null;
+        if (!double.TryParse(m.Groups["num"].Value, System.Globalization.NumberStyles.Number, Fmt.De, out double v)) return null;
+        v *= m.Groups["unit"].Value switch { "KB" => 1024, "MB" => 1024 * 1024, "GB" => 1024.0 * 1024 * 1024, "TB" => 1024.0 * 1024 * 1024 * 1024, _ => 1 };
+        if (m.Groups["sign"].Value is "-" or "−") v = -v;
+        return v;
     }
 }
 
@@ -679,6 +805,31 @@ internal sealed class SmoothListView : ListView
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int FixedHeight { get; set; } = 260;
+
+    private int _sortColumn = -1;
+    private bool _sortDesc;
+
+    /// <summary>Spaltenklick sortiert (erneuter Klick dreht die Richtung um), Pfeil in der Überschrift.</summary>
+    public void EnableSorting()
+    {
+        ColumnClick += (_, e) =>
+        {
+            if (_sortColumn == e.Column) _sortDesc = !_sortDesc;
+            else
+            {
+                _sortColumn = e.Column;
+                // Zahlenspalten zuerst absteigend (größte oben), Text aufsteigend.
+                _sortDesc = Items.Cast<ListViewItem>().Take(20).Any(i => e.Column < i.SubItems.Count && SmartComparer.Key(i.SubItems[e.Column].Text.Trim()) is not null);
+            }
+            foreach (ColumnHeader c in Columns)
+            {
+                c.Tag ??= c.Text;
+                c.Text = (string)c.Tag + (c.Index == _sortColumn ? (_sortDesc ? "  ▼" : "  ▲") : "");
+            }
+            ListViewItemSorter = new SmartComparer(_sortColumn, _sortDesc);
+            Sort();
+        };
+    }
 }
 
 /// <summary>Hält eine ListView fester Höhe innerhalb des StackPanels.</summary>
@@ -705,6 +856,7 @@ internal sealed class ListCard : Panel, IHeightForWidth
         };
         Controls.Add(List);
         Controls.Add(_title);
+        List.EnableSorting();
     }
 
     public int HeightFor(int width) => (int)Math.Round(ListHeight * DeviceDpi / 96.0) + _title.PreferredHeight + 2;

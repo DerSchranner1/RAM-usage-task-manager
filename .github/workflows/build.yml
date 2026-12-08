@@ -42,11 +42,22 @@ jobs:
           $null = $p.Handle  # sonst ist ExitCode später leer
           if (-not $p.WaitForExit(200000)) { $p.Kill(); throw 'Selbsttest hängt' }
           Get-ChildItem $dir | Format-Table Name, Length
-          foreach ($f in 'diagnose.txt', 'fehler.log', 'ursachen.txt', 'bericht.txt', '2-apps-details.txt') {
+          foreach ($f in 'diagnose.txt', 'fehler.log', 'steckbrief.txt', 'ursachen.txt', 'bericht.txt', '2-apps-details.txt') {
             $path = Join-Path $dir $f
             if (Test-Path $path) { "===== $f ====="; Get-Content $path -Encoding utf8 }
           }
           if ($p.ExitCode -ne 0) { throw "Selbsttest fehlgeschlagen (Exit-Code $($p.ExitCode))" }
+
+      - name: Hintergrund-Messung („--log“) und gespeicherter Kernel-Verlauf
+        run: |
+          $p = Start-Process -FilePath out/RamWaechter.exe -ArgumentList '--log' -PassThru -Wait
+          "Exit-Code: $($p.ExitCode)"
+          $json = Join-Path $env:LOCALAPPDATA 'RamWaechter\kernel-verlauf.json'
+          if (-not (Test-Path $json)) { throw 'kernel-verlauf.json fehlt' }
+          $text = Get-Content $json -Raw -Encoding utf8
+          "Größe: $($text.Length) Zeichen"
+          $text.Substring(0, [Math]::Min(3000, $text.Length))
+          Copy-Item $json selbsttest/kernel-verlauf.json
 
       - name: Selbsttest ohne Adminrechte (nur zur Info)
         continue-on-error: true

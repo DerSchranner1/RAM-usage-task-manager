@@ -31,6 +31,12 @@ public sealed record Cause
     public string? GroupKey { get; init; }
     /// <summary>Folge anderer Verbraucher (Komprimierung, Cache), keine eigene Ursache.</summary>
     public bool IsConsequence { get; init; }
+    /// <summary>Üblicher Bereich (nur bekannte Apps).</summary>
+    public NormResult? Norm { get; init; }
+    /// <summary>Wer etwas daran ändern kann.</summary>
+    public ActionOwner Owner { get; init; } = ActionOwner.Self;
+    /// <summary>Hersteller, falls nur IT bzw. Hersteller helfen kann (z. B. „Sophos“).</summary>
+    public string? Vendor { get; init; }
 }
 
 public sealed record CauseReport(
@@ -82,13 +88,17 @@ public static class CauseAnalyzer
 {
     private const ulong MB = 1UL << 20, GB = 1UL << 30;
     public const int MaxApps = 8;
+    /// <summary>Ein fehlendes Limit wird erst ab dieser Größe gemeldet.</summary>
+    public const ulong MissingLimitMin = GB;
 
     public static CauseReport Analyze(
         SystemSample s,
         IReadOnlyList<AppGroup> groups,
         IReadOnlyList<BreakdownItem> breakdown,
         Insights ins,
-        PoolTracker? pool = null)
+        PoolTracker? pool = null,
+        BootStatus? boot = null,
+        KernelTrend? trend = null)
     {
         var real = new List<Cause>();
         var apps = groups.Where(g => g.Key != AppCatalog.CompressionKey).OrderByDescending(g => g.TotalRam).ToList();
@@ -102,7 +112,7 @@ public static class CauseAnalyzer
         var others = apps.Except(picked).ToList();
         ulong otherBytes = (ulong)others.Sum(g => (decimal)g.TotalRam);
 
-        real.Add(KernelCause(s, groups, ins, pool));
+        real.Add(KernelCause(s, groups, ins, pool, boot, trend));
         ulong rest = breakdown.FirstOrDefault(b => b.Segment == Segment.Sonstiges)?.Bytes ?? 0;
         real.Add(UnassignedCause(s, groups, ins, rest));
 
@@ -116,6 +126,7 @@ public static class CauseAnalyzer
                 Level = Level.Gut,
                 Tag = "viele kleine, normal",
                 What = "Kleinere Verbraucher zusammen. Einzeln im Tab „Apps“.",
+                Owner = ActionOwner.Fine,
             });
 
         var consequences = new List<Cause>();
@@ -131,6 +142,7 @@ public static class CauseAnalyzer
                 Tag = "normal",
                 What = $"Aktiv genutzter Dateicache ({Fmt.Bytes(s.SystemCacheResident)}) und geänderte Seiten, die noch auf die Platte müssen ({Fmt.Bytes(s.Modified)}). Windows gibt das bei Bedarf frei.",
                 IsConsequence = true,
+                Owner = ActionOwner.Fine,
             });
 
         var all = ordered.Concat(consequences).ToList();
@@ -172,6 +184,11 @@ public static class CauseAnalyzer
             tag = "wächst stetig, möglicher Leak";
             check = $"{g.Name}: wächst um ca. {Fmt.Num(g.GrowthMbPerMin)} MB/min – neu starten bzw. aktualisieren";
             actions.Add("Programm neu starten. Wächst es danach wieder stetig, ist es ein Speicherleck: Update installieren oder dem Hersteller melden.");
+        }
+        else if (g.MissingLimit && g.TotalRam < MissingLimitMin)
+        {
+            tag = "kein Limit gesetzt, derzeit klein";
+            actions.Add("Kein Handlungsbedarf, solange es klein bleibt. Wächst es über 1 GB, lohnt sich ein Limit (Tipps im Tab „Apps“).");
         }
         else if (g.MissingLimit)
         {
@@ -268,7 +285,21 @@ public static class CauseAnalyzer
             }
         }
 
+        var norm = g.Norm;
+        if (norm.Verdict == NormVerdict.FarAbove && norm.Range is { } nr && !g.LeakSuspect && !g.MissingLimit)
+        {
+            if (level == Level.Gut) level = Level.Hinweis;
+            tag = "deutlich mehr als üblich";
+            if (check is null || g.Kind is AppKind.System or AppKind.Normal)
+                check = $"{g.Name}: {Fmt.Bytes(g.TotalRam)}, üblich bis {Fmt.Bytes(nr.High)}. Neu starten oder Einstellungen prüfen";
+            if (actions.Count == 0) actions.AddRange(Tips(1));
+        }
+        else if (level == Level.Gut && tag == "normal" && norm.Verdict == NormVerdict.Above)
+            tag = "etwas mehr als üblich, unkritisch";
+
         var facts = new List<string>();
+        if (norm.Range is { } range)
+            facts.Add($"Üblich: {Fmt.Bytes(range.Low)}–{Fmt.Bytes(range.High)} ({range.Basis}). Jetzt: {Fmt.Bytes(g.TotalRam)} → {norm.Short}.");
         if (g.HiddenBytes > 0) facts.Add($"Davon {Fmt.Bytes(g.HiddenBytes)} {g.HiddenLabel}.");
         facts.AddRange(g.Settings);
         if (level >= Level.Hinweis)
@@ -293,16 +324,19 @@ public static class CauseAnalyzer
             Actions = actions,
             Check = check,
             GroupKey = g.Key,
+            Norm = norm,
+            Owner = level == Level.Gut ? ActionOwner.Fine : ActionOwner.Self,
         };
     }
 
     // ---------------------------------------------------------------- Kernel
 
-    private static Cause KernelCause(SystemSample s, IReadOnlyList<AppGroup> groups, Insights ins, PoolTracker? pool)
+    private static Cause KernelCause(SystemSample s, IReadOnlyList<AppGroup> groups, Insights ins, PoolTracker? pool, BootStatus? boot, KernelTrend? trend)
     {
         ulong np = s.NonPagedPool, paged = s.PagedPool;
         ulong bytes = np + s.PagedPoolResident + s.DriverResident + s.SystemCodeResident;
         Level level = np >= 2 * GB ? Level.Warnung : np >= GB || paged >= 4 * GB ? Level.Hinweis : Level.Gut;
+        if (trend?.Tags.Any(t => t.LeakLikely && t.Now >= 256 * MB) == true && level < Level.Warnung) level = Level.Warnung;
         string tag = level switch
         {
             Level.Warnung => "nicht normal, vermutlich Treiber",
@@ -324,12 +358,13 @@ public static class CauseAnalyzer
         var top = ins.PoolTags.Where(t => t.Total >= 32 * MB).OrderByDescending(t => t.Total).Take(5).ToList();
         foreach (var t in top)
         {
-            long growth = pool?.Growth(t) ?? 0;
             string size = t.NonPaged >= t.Paged
                 ? $"{Fmt.Bytes(t.NonPaged)} nicht auslagerbar" + (t.Paged >= 16 * MB ? $" + {Fmt.Bytes(t.Paged)} auslagerbar" : "")
                 : $"{Fmt.Bytes(t.Paged)} auslagerbar" + (t.NonPaged >= 16 * MB ? $" + {Fmt.Bytes(t.NonPaged)} nicht auslagerbar" : "");
-            string grow = Math.Abs(growth) >= 50 * (long)MB ? $", {Signed(growth)} seit Start" : "";
-            facts.Add($"Pool-Tag „{t.Tag}“: {size}{grow} → {OwnerText(t.Tag, ins, out var drivers)}");
+            string grow = "";
+            if (trend?.For(t.Tag) is { } tt && (tt.PerDay is not null || tt.PreviousMax is not null)) grow = $". Verlauf: {tt.Verdict}";
+            else if ((pool?.Growth(t) ?? 0) is var growth && Math.Abs(growth) >= 50 * (long)MB) grow = $", {Signed(growth)} seit Start";
+            facts.Add($"Pool-Tag „{t.Tag}“: {size} → {OwnerText(t.Tag, ins, out var drivers)}{grow}");
             if (suspect is null && drivers is { Count: >= 1 and <= 3 })
             {
                 suspect = drivers[0];
@@ -338,28 +373,45 @@ public static class CauseAnalyzer
         }
         if (ins.PoolError is { } err) facts.Add($"Pool-Tags nicht lesbar: {err}.");
 
+        if (boot is { LastFullBoot: not null } b && (level >= Level.Hinweis || b.Level >= Level.Hinweis))
+            facts.Add($"Letzter echter Neustart {b.Value}" + (b.NotRealRestarts > 0 ? $", seitdem {b.NotRealRestarts}× nur Schnellstart oder Ruhezustand" : "") +
+                      ". Kernel-Speicher wird nur bei einem echten Neustart geleert.");
+
         bool zombies = ins.PoolTags.Any(t => (t.Tag == "Proc" || t.Tag == "Thre") && t.Total >= 64 * MB);
         AppGroup? handleHog = groups.Where(g => g.Handles >= 10_000).OrderByDescending(g => g.Handles).FirstOrDefault();
         if (zombies && handleHog is not null)
             facts.Add($"Meiste Handles: {handleHog.Name} ({Fmt.Num(handleHog.Handles)}). Hält dieses Programm beendete Prozesse fest, wächst „Proc“/„Thre“.");
+
+        string? vendor = suspect is not null && suspectTag is not null && suspectTag.Total >= 512 * MB ? Vendors.Security(suspect) : null;
+        var owner = level == Level.Gut ? ActionOwner.Fine : vendor is not null ? ActionOwner.Others : ActionOwner.Self;
 
         if (level >= Level.Hinweis)
         {
             if (suspect is not null && suspectTag is not null)
             {
                 string company = suspect.Company is { Length: > 0 } c ? $" ({c})" : "";
-                check = $"Treiber {suspect.FileName}{company} prüfen: Pool-Tag „{suspectTag.Tag}“ belegt {Fmt.Bytes(suspectTag.Total)} Kernel-Speicher";
-                actions.Add($"Treiber {suspect.Label} aktualisieren oder das zugehörige Programm testweise deinstallieren bzw. deaktivieren (oft Virenscanner, VPN, Netzwerk-, Grafik- oder Hersteller-Tools).");
+                if (vendor is not null)
+                {
+                    check = $"{vendor} ({suspect.FileName}) belegt {Fmt.Bytes(suspectTag.Total)} Kernel-Speicher: IT bzw. {vendor}-Support informieren";
+                    actions.Add($"{suspect.Label} ist Sicherheitssoftware{(ins.Boot.DomainJoined ? ", auf Firmen-PCs zentral verwaltet" : "")}. Selbst deinstallieren oder abschalten geht meist nicht und ist auch nicht ratsam. " +
+                                $"Gib der IT bzw. dem {vendor}-Support Bescheid: Pool-Tag „{suspectTag.Tag}“ belegt {Fmt.Bytes(suspectTag.Total)}, normal sind für den ganzen Pool unter 1 GB. Mögliche Abhilfe dort: Version aktualisieren, Ausnahmen für Entwicklungsordner (Repos, bin/obj, NuGet-Cache, Datenbankdateien) einrichten.");
+                }
+                else
+                {
+                    check = $"Treiber {suspect.FileName}{company} prüfen: Pool-Tag „{suspectTag.Tag}“ belegt {Fmt.Bytes(suspectTag.Total)} Kernel-Speicher";
+                    actions.Add($"Treiber {suspect.Label} aktualisieren oder das zugehörige Programm testweise deinstallieren bzw. deaktivieren (oft Virenscanner, VPN, Netzwerk-, Grafik- oder Hersteller-Tools).");
+                }
             }
             if (zombies && handleHog is not null)
             {
                 actions.Add($"{handleHog.Name} neu starten und beobachten, ob „Proc“/„Thre“ kleiner werden.");
                 check ??= $"{handleHog.Name} neu starten: hält vermutlich beendete Prozesse fest";
             }
-            actions.Add("Ein Neustart von Windows gibt den Pool sofort frei. Wächst er danach wieder stetig, ist es ein Treiber-Speicherleck: Treiber aktualisieren (Netzwerk/WLAN, VPN, Virenscanner, Grafik, Hersteller-Tools).");
+            actions.Add("Was du selbst tun kannst: Windows über „Neu starten“ neu starten, nicht „Herunterfahren“. Das gibt den Pool sofort frei. " +
+                        "Danach im Tab „Neustarts & Verlauf“ beobachten, ob der Wert wieder stetig wächst. Dann ist es ein Speicherleck im Treiber.");
             if (ins.PoolTags.Count == 0)
-                actions.Add("Treiber finden: RamWächter als Administrator starten oder poolmon.exe aus dem Windows Driver Kit (Taste „b“ sortiert nach Größe).");
-            check ??= $"Kernel-Pool {Fmt.Bytes(np)}: Treiber aktualisieren und nach einem Neustart beobachten";
+                actions.Add("Treiber finden: RamWächter als Administrator starten.");
+            check ??= $"Kernel-Pool {Fmt.Bytes(np)}: Treiber aktualisieren und nach einem echten Neustart beobachten";
         }
 
         return new Cause
@@ -369,10 +421,14 @@ public static class CauseAnalyzer
             Bytes = bytes,
             Level = level,
             Tag = tag,
-            What = "Speicher von Windows-Kern und Treibern. Kein Programm kann ihn freigeben, nur der Treiber selbst oder ein Neustart.",
+            What = "Speicher von Windows-Kern und Treibern. Kein Programm kann ihn freigeben, nur der Treiber selbst oder ein echter Neustart. Üblich sind 0,5–1,5 GB.",
             Facts = facts,
             Actions = actions,
             Check = check,
+            Owner = owner,
+            Vendor = vendor,
+            Norm = new NormResult(level == Level.Gut ? NormVerdict.Normal : np >= 2 * GB ? NormVerdict.FarAbove : NormVerdict.Above,
+                new NormRange(512 * MB, (ulong)(1.5 * GB), "Windows mit üblichen Treibern"), level == Level.Gut ? "normal" : "zu viel", ""),
         };
     }
 
@@ -458,6 +514,17 @@ public static class CauseAnalyzer
 
         if (s.GpuShared >= 512 * MB)
             facts.Add($"Gemeinsam genutzter Grafikspeicher (GPU): {Fmt.Bytes(s.GpuShared)}. Liegt im normalen RAM, vor allem bei integrierter Grafik.");
+        if (ins.WorkingSets is { } ws)
+        {
+            if (ws.Files.Count > 0)
+                facts.Add($"Dateien in Programmen zusammen {Fmt.Bytes(ws.UniqueFileBytes)}, am größten: " +
+                          string.Join(", ", ws.Files.Take(4).Select(f => $"{f.FileName} {Fmt.Bytes(f.Bytes)} ({f.Processes} Prozesse)")) + ".");
+            var anon = ws.Processes.Where(p => p.SharedAnon > 0).GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                         .Select(g => (Name: g.Key, Bytes: (ulong)g.Sum(p => (decimal)p.SharedAnon))).Where(x => x.Bytes >= 64 * MB)
+                         .OrderByDescending(x => x.Bytes).Take(4).ToList();
+            if (anon.Count > 0)
+                facts.Add("Gemeinsamen Speicher ohne Datei (Shareable) halten vor allem: " + string.Join(", ", anon.Select(a => $"{a.Name} {Fmt.Bytes(a.Bytes)}")) + " (mehrfach gezählt, wenn Prozesse ihn teilen).");
+        }
 
         if (vmUnmeasured)
         {
@@ -473,7 +540,7 @@ public static class CauseAnalyzer
                 actions.Add("Als Administrator starten: Dann misst RamWächter den RAM jeder VM und schlüsselt diesen Rest Seite für Seite auf.");
                 check ??= "Als Administrator starten, um „Nicht zugeordnet“ aufzuschlüsseln";
             }
-            actions.Add("Gegenprobe: RAMMap (Sysinternals, als Admin) → Reiter „Use Counts“, Spalte „Active“: „Driver Locked“ (VMs, Grafik), „Mapped File“, „Shareable“, „Page Table“.");
+            actions.Add("Aufschlüsselung im Tab „Speicherseiten“: jede RAM-Seite nach Verwendung, die größten Dateien im RAM und welche Prozesse gemeinsamen Speicher halten.");
         }
 
         return new Cause
@@ -488,6 +555,7 @@ public static class CauseAnalyzer
             Actions = actions,
             Check = check,
             GroupKey = vmUnmeasured ? AppCatalog.HyperVKey : null,
+            Owner = level == Level.Gut ? ActionOwner.Fine : ActionOwner.Self,
         };
     }
 
@@ -514,6 +582,7 @@ public static class CauseAnalyzer
             Facts = facts,
             IsConsequence = true,
             GroupKey = AppCatalog.CompressionKey,
+            Owner = ActionOwner.Fine,
         };
     }
 
@@ -552,7 +621,7 @@ public static class CauseAnalyzer
             list.Add($"Hyper-V: RAM und Einstellungen jeder VM (statisch oder dynamisch, Minimum/Maximum). Gerade laufen {hv.ClassicRunning} VM(s), deren RAM ohne Adminrechte nicht lesbar ist.");
         else if (hv.WorkerProcesses > 0 && hv.Vms.Count == 0)
             list.Add("Hyper-V: Einstellungen der VMs (statisch oder dynamisch, Minimum/Maximum).");
-        list.Add("„Nicht zugeordnet“ aufschlüsseln: Seiten-Analyse wie RAMMap (von Treibern gesperrt, geteilte Dateien, Seitentabellen, AWE).");
+        list.Add("„Nicht zugeordnet“ aufschlüsseln: jede RAM-Seite nach Verwendung (von Treibern gesperrt, geteilte Dateien, Seitentabellen, AWE) und Standby nach Priorität, im Tab „Speicherseiten“.");
         if (ins.PoolError is not null)
             list.Add("Kernel-Pool nach Treiber (Pool-Tags). Ist gerade nicht lesbar.");
         var unknown = groups.Where(g => g.Known is null && g.Services.Count == 0 && g.TotalRam >= 50 * MB &&

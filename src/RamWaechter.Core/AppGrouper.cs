@@ -36,6 +36,9 @@ public sealed class AppGroup
     /// <summary>Gemeinsam genutzter Teil der Arbeitssätze (DLLs, gemappte Dateien), mehrfach gezählt.</summary>
     public ulong SharedWs { get; set; }
 
+    /// <summary>„Ist das normal?“ (gesetzt von <see cref="ConfigAnnotator.Apply"/>).</summary>
+    public NormResult Norm { get; set; } = NormResult.None;
+
     public ulong TotalRam => PrivateWs + HiddenBytes;
     public AppKind Kind => Known?.Kind ?? AppKind.Normal;
 }

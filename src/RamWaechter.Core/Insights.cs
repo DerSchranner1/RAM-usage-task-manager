@@ -17,6 +17,8 @@ public sealed record Insights
     /// <summary>Treiberdateien, in denen ein Pool-Tag vorkommt (Zuordnung wie „findstr“ in der Microsoft-Anleitung).</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<DriverInfo>> TagOwners { get; init; } = new Dictionary<string, IReadOnlyList<DriverInfo>>();
     public int DriverCount { get; init; }
+    /// <summary>Alle geladenen Kernel-Treiber (für die sortierbare Treiberliste).</summary>
+    public IReadOnlyList<DriverInfo> Drivers { get; init; } = Array.Empty<DriverInfo>();
 
     public HyperVStatus HyperV { get; init; } = HyperVStatus.None;
 
@@ -31,6 +33,13 @@ public sealed record Insights
     /// <summary>Seiten-Analyse wie RAMMap (braucht Adminrechte).</summary>
     public PageUsage? Pages { get; init; }
     public string? PagesError { get; init; }
+
+    /// <summary>Dateien und gemeinsamer Speicher in den Arbeitssätzen der Prozesse (ohne Admin nur eigene Prozesse).</summary>
+    public WorkingSetScan? WorkingSets { get; init; }
+    public string? WorkingSetsError { get; init; }
+
+    /// <summary>Start, Herunterfahren und Ruhezustand aus dem Systemprotokoll.</summary>
+    public BootInfo Boot { get; init; } = BootInfo.Empty;
 }
 
 /// <summary>Kernel-Pool-Verbrauch eines Tags (4 Zeichen, von Treibern beim Anfordern vergeben).</summary>
@@ -41,7 +50,7 @@ public sealed record PoolTagUsage(string Tag, ulong Paged, ulong NonPaged, long 
 
 public sealed record DriverInfo(string Name, string DisplayName, string Path, string? Company, string? Description)
 {
-    public string FileName => System.IO.Path.GetFileName(Path);
+    public string FileName => Fmt.FileName(Path);
 
     public string Label
     {
@@ -149,9 +158,30 @@ public enum PageUse
     Other = 12,
 }
 
+/// <summary>Liste, auf der eine physische Seite steht (MMPFNLIST).</summary>
+public enum PageList
+{
+    Zeroed = 0,
+    Free = 1,
+    Standby = 2,
+    Modified = 3,
+    ModifiedNoWrite = 4,
+    Bad = 5,
+    Active = 6,
+    Transition = 7,
+}
+
 /// <summary>Ergebnis der Seiten-Analyse: Bytes je Verwendungszweck auf der „aktiven“ Liste (in Verwendung).</summary>
 public sealed record PageUsage(IReadOnlyDictionary<PageUse, ulong> Active, ulong Standby, ulong Modified, ulong Free, ulong TotalPages, TimeSpan Duration)
 {
+    /// <summary>Bytes je Verwendung × Liste (13 × 8, wie RAMMap „Use Counts“). Leer bei älteren Daten.</summary>
+    public IReadOnlyList<ulong> Matrix { get; init; } = Array.Empty<ulong>();
+    /// <summary>Standby-Bytes je Priorität 0–7 (wie RAMMap „Priority Summary“).</summary>
+    public IReadOnlyList<ulong> StandbyPriority { get; init; } = Array.Empty<ulong>();
+
+    public ulong Cell(PageUse u, PageList l) => Matrix.Count == 13 * 8 ? Matrix[(int)u * 8 + (int)l] : 0;
+    public ulong RowTotal(PageUse u) => Matrix.Count == 13 * 8 ? (ulong)Enumerable.Range(0, 8).Sum(l => (decimal)Matrix[(int)u * 8 + l]) : Get(u);
+
     public ulong Get(PageUse u) => Active.TryGetValue(u, out var v) ? v : 0;
     public ulong ActiveTotal => (ulong)Active.Values.Sum(v => (decimal)v);
 
@@ -170,6 +200,29 @@ public sealed record PageUsage(IReadOnlyDictionary<PageUse, ulong> Active, ulong
         PageUse.DriverLocked => "Von Treibern gesperrt (Driver Locked)",
         PageUse.KernelStack => "Kernel-Stacks",
         _ => "Sonstige",
+    };
+
+    public static string PriorityMeaning(int p) => p switch
+    {
+        7 => "höchste: von Windows für wichtige Daten reserviert",
+        6 => "hoch: oft genutzt oder von SysMain (Superfetch) vorgeladen",
+        5 => "normal: zuletzt von laufenden Programmen genutzt",
+        4 or 3 => "etwas niedriger: Programme mit gesenkter Priorität",
+        2 => "niedrig: Hintergrundarbeit (z. B. Indexer, Updates)",
+        1 => "sehr niedrig: Virenscan, Backup, Kopieren großer Dateien",
+        _ => "unwichtig: wird zuerst freigegeben",
+    };
+
+    public static string ListLabel(PageList l) => l switch
+    {
+        PageList.Active => "Aktiv",
+        PageList.Standby => "Standby",
+        PageList.Modified => "Geändert",
+        PageList.ModifiedNoWrite => "Geändert (ohne Schreibziel)",
+        PageList.Transition => "Übergang",
+        PageList.Zeroed => "Genullt",
+        PageList.Free => "Frei",
+        _ => "Defekt",
     };
 
     public static string Meaning(PageUse u) => u switch

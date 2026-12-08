@@ -15,6 +15,8 @@ internal static class Theme
 
     public static readonly Font Base = new("Segoe UI", 9.5f);
     public static readonly Font Small = new("Segoe UI", 8.5f);
+    public static readonly Font SmallBold = new("Segoe UI Semibold", 8.5f);
+    public static readonly Font Big = new("Segoe UI Semibold", 16f);
     public static readonly Font Bold = new("Segoe UI Semibold", 9.5f);
     public static readonly Font Value = new("Segoe UI Semibold", 11f);
     public static readonly Font Headline = new("Segoe UI Semibold", 13f);
