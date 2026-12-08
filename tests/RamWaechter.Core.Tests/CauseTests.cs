@@ -407,6 +407,15 @@ public class CauseTests
         Assert.Contains(svchost.Notes, n => n.Contains("Windows Update (wuauserv)"));
     }
 
+    [Fact]
+    public void HighCommitWithFreeRam_IsNotCalledSlow()
+    {
+        var h = Make.Steady(t => Make.Sys(32, 8, standbyGb: 6, commitFrac: 0.92, time: t));
+        var v = RamAnalyzer.Evaluate(h.Samples[^1], h, Array.Empty<AppGroup>());
+        Assert.Equal(Level.Warnung, v.Level);
+        Assert.StartsWith("Bremst nicht", v.Headline);
+    }
+
     [Theory]
     [InlineData(8, 2048)]
     [InlineData(32, 4096)]

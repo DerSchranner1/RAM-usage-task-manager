@@ -16,26 +16,39 @@ public static class RamAnalyzer
         Level level;
         string headline;
 
-        if ((avail < 0.05 && input > 300) || commit > 0.95 || (avail < 0.10 && paging.StallFraction > 0.25))
+        // Bremsen kommt nur von RAM-Mangel mit Nachladen. Eine hohe Zusage (Commit) bremst nicht,
+        // riskiert aber Abstürze; sie wird getrennt bewertet und benannt.
+        Level slow;
+        string slowHead;
+        if ((avail < 0.05 && input > 300) || (avail < 0.10 && paging.StallFraction > 0.25))
         {
-            level = Level.Kritisch;
-            headline = "Ja, stark. Der RAM ist voll, und Windows lagert ständig aus.";
+            slow = Level.Kritisch;
+            slowHead = "Ja, stark. Der RAM ist voll, und Windows lagert ständig aus.";
         }
-        else if ((avail < 0.10 && input > 100) || commit > 0.90 || (avail < 0.15 && paging.StallFraction > 0.10))
+        else if ((avail < 0.10 && input > 100) || (avail < 0.15 && paging.StallFraction > 0.10))
         {
-            level = Level.Warnung;
-            headline = "Ja, spürbar. Der RAM wird knapp.";
+            slow = Level.Warnung;
+            slowHead = "Ja, spürbar. Der RAM wird knapp.";
         }
-        else if (avail < 0.15 || commit > 0.80)
+        else if (avail < 0.15)
         {
-            level = Level.Hinweis;
-            headline = "Noch nicht, aber es wird eng.";
+            slow = Level.Hinweis;
+            slowHead = "Noch nicht, aber es wird eng.";
         }
         else
         {
-            level = Level.Gut;
-            headline = "Nein. Der RAM bremst gerade nicht.";
+            slow = Level.Gut;
+            slowHead = "Nein. Der RAM bremst gerade nicht.";
         }
+
+        Level commitLevel = commit > 0.95 ? Level.Kritisch : commit > 0.90 ? Level.Warnung : commit > 0.80 ? Level.Hinweis : Level.Gut;
+        level = (Level)Math.Max((int)slow, (int)commitLevel);
+        if (commitLevel <= slow) headline = slowHead;
+        else if (slow == Level.Gut)
+            headline = commit > 0.90
+                ? $"Bremst nicht, aber die Zusagegrenze ist fast erreicht ({Fmt.Pct(commit)}). Programme können abstürzen."
+                : "Nein. Die Zusagegrenze wird aber knapp.";
+        else headline = slowHead + " Außerdem ist die Zusagegrenze fast erreicht.";
 
         reasons.Add($"Verfügbar: {Fmt.Bytes(s.Available)} von {Fmt.Bytes(s.Total)} ({Fmt.Pct(avail)}). " +
                     (avail >= 0.15 ? "Genug Reserve." : avail >= 0.10 ? "Wenig Reserve." : "Kaum noch Reserve."));
