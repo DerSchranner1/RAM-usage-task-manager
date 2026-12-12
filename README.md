@@ -1,4 +1,10 @@
+<div align="center">
+
+<img src="logo.svg" width="112" height="112" alt="Logo RamWächter">
+
 # RamWächter
+
+</div>
 
 Windows-Tool, das den Arbeitsspeicher verständlich macht. Es zeigt, wohin der RAM geht, ob er gerade
 bremst, was davon normal ist, wie sich die Auslagerung auswirkt und ob sich ein Upgrade lohnt.
