@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="RamWächter">
+  <title>RamWächter</title>
+  <rect width="512" height="512" rx="112" fill="#5B4B9A"/>
+  <g transform="translate(0 30)">
+    <polyline points="96,140 168,140 196,104 228,172 260,84 290,140 416,140" fill="none" stroke="#9FE3CF" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="96" y="196" width="320" height="140" rx="18" fill="#FAF7F2"/>
+    <rect x="122" y="218" width="78" height="66" rx="8" fill="#3E3270"/>
+    <rect x="217" y="218" width="78" height="66" rx="8" fill="#3E3270"/>
+    <rect x="312" y="218" width="78" height="66" rx="8" fill="#3E3270"/>
+    <path d="M120 318H392" stroke="#C9BE9E" stroke-width="20" stroke-dasharray="10 12"/>
+    <rect x="244" y="312" width="24" height="26" fill="#5B4B9A"/>
+  </g>
+</svg>
