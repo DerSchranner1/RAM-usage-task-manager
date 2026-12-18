@@ -15,7 +15,7 @@ markiert es und sagt, wie man sie begrenzt.
 
 Fester Link zur neuesten Version (immer dieselbe Adresse):
 
-https://github.com/DerSchranner1/RAM-usage-task-manager/releases/download/latest/RamWaechter.exe
+https://github.com/Hiaselabs/RAM-usage-task-manager/releases/download/latest/RamWaechter.exe
 
 Eine Datei, keine Installation, Windows 10/11 64 Bit. Die EXE ist nicht signiert. Bei der
 SmartScreen-Warnung auf „Weitere Informationen“ → „Trotzdem ausführen“ klicken.
