@@ -11,18 +11,41 @@ internal interface IHeightForWidth
     int HeightFor(int width);
 }
 
-/// <summary>Stapelt Kinder untereinander in voller Breite und scrollt vertikal.</summary>
+/// <summary>
+/// Stapelt Kinder untereinander in voller Breite und scrollt vertikal mit eigener Bildlaufleiste
+/// (Mausrad, Ziehen, Bild auf/ab). Kein AutoScroll von WinForms: Das blendet die Leiste nur im
+/// eingebauten Layout ein, und hier legt die Karten ein eigenes Layout an.
+/// </summary>
 internal sealed class StackPanel : Panel
 {
+    private readonly VScrollBar _bar = new() { Visible = false, TabStop = false };
     private bool _inLayout;
+    private int _offset;
     public int Gap { get; set; } = 12;
+
+    /// <summary>Gesamthöhe des Inhalts in Pixeln.</summary>
+    public int ContentHeight { get; private set; }
+
+    /// <summary>Wie weit nach unten gescrollt ist (0 = ganz oben).</summary>
+    public int Offset => _offset;
+
+    public int MaxOffset => Math.Max(0, ContentHeight - ClientSize.Height);
+
+    public bool ScrollBarVisible => _bar.Visible;
 
     public StackPanel()
     {
-        AutoScroll = true;
+        AutoScroll = false;
         BackColor = Theme.Page;
         DoubleBuffered = true;
+        Controls.Add(_bar);
+        _bar.ValueChanged += (_, _) =>
+        {
+            if (!_inLayout) ScrollTo(_bar.Value);
+        };
     }
+
+    private int D(int px) => (int)Math.Round(px * DeviceDpi / 96.0);
 
     public T Add<T>(T control) where T : Control
     {
@@ -31,31 +54,90 @@ internal sealed class StackPanel : Panel
         return control;
     }
 
+    public void ScrollTo(int offset)
+    {
+        offset = Math.Clamp(offset, 0, MaxOffset);
+        if (offset == _offset) return;
+        _offset = offset;
+        PerformLayout();
+        Update();
+    }
+
+    public void ScrollBy(int delta) => ScrollTo(_offset + delta);
+
+    /// <summary>Mausrad: wie in Windows eingestellt (Standard 3 Zeilen je Raste, hier ca. 60 Pixel).</summary>
+    public void Wheel(int delta)
+    {
+        int lines = SystemInformation.MouseWheelScrollLines;
+        int step = lines <= 0 ? Math.Max(D(40), ClientSize.Height - D(40)) : lines * D(20);
+        ScrollBy(-delta * step / 120);
+    }
+
+    public void PageDown() => ScrollBy(Math.Max(D(40), ClientSize.Height - D(40)));
+    public void PageUp() => ScrollBy(-Math.Max(D(40), ClientSize.Height - D(40)));
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        Wheel(e.Delta);
+        if (e is HandledMouseEventArgs h) h.Handled = true;
+        else base.OnMouseWheel(e);
+    }
+
     protected override void OnLayout(LayoutEventArgs e)
     {
         if (_inLayout) return;
         _inLayout = true;
         try
         {
-            int pad = (int)Math.Round(16 * DeviceDpi / 96.0), gap = (int)Math.Round(Gap * DeviceDpi / 96.0);
-            int width = Math.Max(200, ClientSize.Width - 2 * pad);
-            int y = pad + AutoScrollPosition.Y;
-            int total = pad;
+            int pad = D(16), gap = (int)Math.Round(Gap * DeviceDpi / 96.0);
+            int viewH = ClientSize.Height;
+            int barW = SystemInformation.VerticalScrollBarWidth;
+            var kids = new List<Control>();
             foreach (Control c in Controls)
+                if (c != _bar && c.Visible) kids.Add(c);
+
+            int width = Math.Max(200, ClientSize.Width - 2 * pad);
+            var heights = Heights(kids, width);
+            int total = Total(heights, pad, gap);
+            bool needBar = total > viewH && viewH > 0;
+            if (needBar)
             {
-                if (!c.Visible) continue;
-                int h = c is IHeightForWidth hw ? hw.HeightFor(width) : c.Height;
-                c.SetBounds(pad, y, width, h);
-                y += h + gap;
-                total += h + gap;
+                width = Math.Max(200, ClientSize.Width - barW - 2 * pad);
+                heights = Heights(kids, width);
+                total = Total(heights, pad, gap);
             }
-            AutoScrollMinSize = new Size(0, total + pad - gap);
+            ContentHeight = total;
+            _offset = Math.Clamp(_offset, 0, Math.Max(0, total - viewH));
+
+            int y = pad - _offset;
+            for (int i = 0; i < kids.Count; i++)
+            {
+                if (kids[i].Bounds != new Rectangle(pad, y, width, heights[i])) kids[i].SetBounds(pad, y, width, heights[i]);
+                y += heights[i] + gap;
+            }
+
+            _bar.Visible = needBar;
+            if (needBar)
+            {
+                _bar.SetBounds(ClientSize.Width - barW, 0, barW, viewH);
+                _bar.Minimum = 0;
+                _bar.LargeChange = Math.Max(1, viewH);
+                _bar.SmallChange = D(40);
+                _bar.Maximum = Math.Max(0, total - 1);
+                if (_bar.Value != _offset) _bar.Value = Math.Min(_offset, _bar.Maximum);
+            }
         }
         finally
         {
             _inLayout = false;
         }
     }
+
+    private static List<int> Heights(List<Control> kids, int width) =>
+        kids.Select(c => c is IHeightForWidth hw ? hw.HeightFor(width) : c.Height).ToList();
+
+    private static int Total(List<int> heights, int pad, int gap) =>
+        heights.Count == 0 ? 2 * pad : 2 * pad + heights.Sum() + (heights.Count - 1) * gap;
 
     protected override void OnResize(EventArgs e)
     {
@@ -805,6 +887,45 @@ internal sealed class SmoothListView : ListView
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int FixedHeight { get; set; } = 260;
+
+    /// <summary>
+    /// Kann die Liste nicht weiter scrollen (alles sichtbar, oder schon ganz oben/unten), scrollt das Mausrad die Seite.
+    /// Sonst bliebe man über einer Liste hängen.
+    /// </summary>
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (!CanScroll(e.Delta > 0) && FindStack() is { } stack)
+        {
+            stack.Wheel(e.Delta);
+            if (e is HandledMouseEventArgs h)
+            {
+                h.Handled = true;
+                return;
+            }
+        }
+        base.OnMouseWheel(e);
+    }
+
+    private bool CanScroll(bool up)
+    {
+        if (Items.Count == 0) return false;
+        try
+        {
+            if (up) return TopItem is { Index: > 0 };
+            return Items[Items.Count - 1].Bounds.Bottom > ClientSize.Height;
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+
+    private StackPanel? FindStack()
+    {
+        for (var p = Parent; p is not null; p = p.Parent)
+            if (p is StackPanel sp) return sp;
+        return null;
+    }
 
     private int _sortColumn = -1;
     private bool _sortDesc;

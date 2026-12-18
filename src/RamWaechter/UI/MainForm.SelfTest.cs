@@ -60,6 +60,7 @@ internal sealed partial class MainForm
                 (_overviewTab, "1-uebersicht"), (_appsTab, "2-apps"), (_systemTab, "3-treiber-vms"), (_bootTab, "4-neustarts"),
                 (_pagesTab, "5-speicherseiten"), (_pagingTab, "6-auslagerung"), (_hardwareTab, "7-hardware"),
             };
+            var scrollTest = new StringBuilder("Scrollen:\n");
             foreach (var (tab, name) in shots)
             {
                 _tabs.SelectedTab = tab;
@@ -73,12 +74,13 @@ internal sealed partial class MainForm
                 Application.DoEvents();
                 using var bmp = Render(tab);
                 bmp.Save(Path.Combine(dir, name + ".png"), ImageFormat.Png);
+                scrollTest.AppendLine(TestScrolling(tab, name, dir, problems));
             }
 
             File.WriteAllText(Path.Combine(dir, "bericht.txt"), BuildReport() ?? "(kein Bericht)", Encoding.UTF8);
             File.WriteAllText(Path.Combine(dir, "ursachen.txt"), _causes.ToText() + "\n\nAdmin:\n" + string.Join("\n", _causes.AdminBenefits), Encoding.UTF8);
             File.WriteAllText(Path.Combine(dir, "steckbrief.txt"), FactSheet.ToText(BuildFacts()), Encoding.UTF8);
-            File.WriteAllText(Path.Combine(dir, "diagnose.txt"), Diagnose(problems) + "\n" + taskTest, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(dir, "diagnose.txt"), Diagnose(problems) + "\n" + taskTest + "\n" + scrollTest, Encoding.UTF8);
             ExitCode = problems.Any(p => !p.StartsWith("Hinweis")) ? 1 : 0;
         }
         catch (Exception ex)
@@ -145,18 +147,66 @@ internal sealed partial class MainForm
     }
 
     /// <summary>Zeichnet einen Tab vollständig, auch den nicht sichtbaren, gescrollten Teil.</summary>
+    /// <summary>
+    /// Prüft das Scrollen wie ein Nutzer: Mausrad über einer Karte, ganz nach unten (letzte Karte sichtbar),
+    /// und speichert ein Bild des echten Fensters nach dem Scrollen.
+    /// </summary>
+    private string TestScrolling(TabPage tab, string name, string dir, List<string> problems)
+    {
+        if (tab.Controls.OfType<StackPanel>().FirstOrDefault() is not { } sp) return $"  {name}: kein Stapel";
+        try
+        {
+            sp.ScrollTo(0);
+            Application.DoEvents();
+            var info = $"  {name}: Inhalt {sp.ContentHeight} px, sichtbar {sp.ClientSize.Height} px, Leiste {(sp.ScrollBarVisible ? "ja" : "nein")}";
+            if (sp.ContentHeight <= sp.ClientSize.Height) return info + " (passt ohne Scrollen)";
+            if (!sp.ScrollBarVisible) problems.Add($"{name}: Inhalt höher als das Fenster, aber keine Bildlaufleiste.");
+
+            // Mausrad über der ersten Karte (wie ein Nutzer, der über einer Karte dreht).
+            var target = sp.Controls.Cast<Control>().FirstOrDefault(c => c is not VScrollBar && c.Visible) ?? sp;
+            var screen = target.PointToScreen(new Point(target.Width / 2, Math.Min(target.Height / 2, sp.ClientSize.Height / 2)));
+            IntPtr wParam = (IntPtr)unchecked((int)((uint)(ushort)(short)-120 << 16));
+            IntPtr lParam = (IntPtr)unchecked((int)(((uint)(ushort)screen.Y << 16) | (ushort)screen.X));
+            Native.NativeMethods.SendMessage(target.Handle, Native.NativeMethods.WmMouseWheel, wParam, lParam);
+            Application.DoEvents();
+            int afterWheel = sp.Offset;
+            info += $", Mausrad → {afterWheel} px";
+            if (afterWheel <= 0) problems.Add($"{name}: Mausrad über einer Karte scrollt nicht.");
+
+            sp.ScrollTo(sp.MaxOffset);
+            Application.DoEvents();
+            var last = sp.Controls.Cast<Control>().Where(c => c is not VScrollBar && c.Visible).OrderBy(c => c.Top).Last();
+            info += $", ganz unten: Offset {sp.Offset}, letzte Karte {last.Top}–{last.Bottom}";
+            if (last.Bottom > sp.ClientSize.Height + 2 || last.Bottom < sp.ClientSize.Height - DeviceDpi / 3)
+                problems.Add($"{name}: ganz unten gescrollt, aber letzte Karte nicht am unteren Rand ({last.Top}–{last.Bottom}, Fenster {sp.ClientSize.Height}).");
+
+            using (var shot = new Bitmap(ClientSize.Width, ClientSize.Height))
+            {
+                DrawToBitmap(shot, new Rectangle(Point.Empty, ClientSize));
+                shot.Save(Path.Combine(dir, name + "-fenster-unten.png"), ImageFormat.Png);
+            }
+            sp.ScrollTo(0);
+            return info;
+        }
+        catch (Exception ex)
+        {
+            problems.Add($"{name}: Scrolltest fehlgeschlagen: {ex.Message}");
+            return $"  {name}: Fehler {ex}";
+        }
+    }
+
     private Bitmap Render(TabPage tab)
     {
         if (tab.Controls.OfType<StackPanel>().FirstOrDefault() is { } sp)
         {
             int width = sp.ClientSize.Width;
-            int height = Math.Max(sp.ClientSize.Height, sp.AutoScrollMinSize.Height);
+            int height = Math.Max(sp.ClientSize.Height, sp.ContentHeight);
             var bmp = new Bitmap(width, height);
             using (var g = Graphics.FromImage(bmp)) g.Clear(Theme.Page);
-            int offset = -sp.AutoScrollPosition.Y;
+            int offset = sp.Offset;
             foreach (Control c in sp.Controls)
             {
-                if (!c.Visible || c.Width <= 0 || c.Height <= 0) continue;
+                if (c is VScrollBar || !c.Visible || c.Width <= 0 || c.Height <= 0) continue;
                 c.DrawToBitmap(bmp, new Rectangle(c.Left, c.Top + offset, c.Width, c.Height));
             }
             return bmp;

@@ -96,6 +96,25 @@ internal sealed partial class MainForm : Form
 
     private int D(int px) => (int)Math.Round(px * DeviceDpi / 96.0);
 
+    /// <summary>Bild auf/ab und Strg+Pos1/Ende scrollen die aktuelle Seite (außer in Listen und Textfeldern).</summary>
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData is Keys.PageDown or Keys.PageUp or (Keys.Control | Keys.Home) or (Keys.Control | Keys.End)
+            && ActiveControl is not ListView and not TextBoxBase
+            && _tabs.SelectedTab?.Controls.OfType<StackPanel>().FirstOrDefault() is { } sp)
+        {
+            switch (keyData)
+            {
+                case Keys.PageDown: sp.PageDown(); break;
+                case Keys.PageUp: sp.PageUp(); break;
+                case Keys.Control | Keys.Home: sp.ScrollTo(0); break;
+                default: sp.ScrollTo(sp.MaxOffset); break;
+            }
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     private Control BuildHeader()
     {
         var header = new TableLayoutPanel
